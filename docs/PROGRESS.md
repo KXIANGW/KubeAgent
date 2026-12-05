@@ -13,7 +13,7 @@
 - Docker / kind / gVisor: Docker 28.5.1；kind v0.33.0 cluster `kubeagent`（node `kindest/node:v1.37.0@sha256:a1ed56cf…`, containerd 2.3.4, kindnetd v20260820）；gVisor `release-20261130.0` bundle（sha512 `8550a08e…4aaf`）以 extraMounts 掛載於兩 worker，RuntimeClass `gvisor`→handler `runsc` 實測可用
 - LLM provider / credential: adapter `anthropic`（langchain-anthropic, default model `claude-opus-5-5`）已實作；主機上無 ANTHROPIC_API_KEY / `ant` 登入 → live LLM demo BLOCKED（需使用者提供 credential）。本機 Ollama 只有 `llama3.2:1b`（CPU），不適合作為 tool-calling demo。
 - Blocking issue: 無。inotify 已由使用者調整為 512 / 524288（2026-12-06 驗證）
-- Next action: 使用者提供 LLM credential 後執行 live bugfix demo；有時間再做 5/3 容量、50 MiB、重複實驗、OOM 矩陣、in-cluster app 部署。
+- Next action: 使用者提供 LLM credential 後執行 live bugfix demo；有時間再做 50 MiB、重複實驗、OOM 矩陣、in-cluster app 部署。
 
 ## Milestone tracker
 
@@ -39,7 +39,8 @@ Valid status: NOT STARTED / IN PROGRESS / BLOCKED / VERIFIED / DEFERRED. VERIFIE
 | Work | Status | Evidence / blocker |
 |---|---|---|
 | P5b Node pause/recovery, Lease and active probe | VERIFIED（見上） | — |
-| 5/3 capacity integration + expanded experiment matrix | DEFERRED | — |
+| 5/3 capacity integration | VERIFIED | `tests/integration/test_capacity_5_3.py`：5 actors/3 slots 真 gVisor，max 3 Pods、嚴格 FIFO、5/5 成功 |
+| Expanded experiment matrix（50 MiB、重複矩陣、OOM） | DEFERRED | — |
 | Full scheduler/restart/orphan/failure injection suite | DEFERRED | — |
 | P8 optional tooling | DEFERRED | — |
 
@@ -207,6 +208,13 @@ Valid status: NOT STARTED / IN PROGRESS / BLOCKED / VERIFIED / DEFERRED. VERIFIE
     - 驗證：暫停期間任務已在另一 node 完成，舊 slot 全程 QUARANTINED；write_file（已提交）只執行一次；WORKFLOW_RESUMED step 4；calc.py = 修正版；unpause 後舊 Pod NotFound、quarantine 釋放、namespace 只剩新 Pod、node 重新納入；三個 node 皆 Ready、容器皆 Up。
   - 全套 `uv run pytest -q` → 192 passed、1 failed（`test_startup_reconcile_fails_closed`：FakeKube `_add` 假設 manifest 有 `spec`，測試植入的 orphan manifest 沒有）→ 修正 FakeKube 後 `tests/runtime tests/unit tests/api` → 173 passed；integration 部分在同一次全套中已全部通過（修正只影響 FakeKube）。
 - 限制：pause ≠ 程序被殺，舊 Pod 只在 node 回來且刪除完成後才視為停止；不保證任意 network partition；force delete 的 Pod object 仍會被視為已消失；確認時間受 Lease 更新週期影響（~27 s）。完整 controller restart reconcile、false-positive 大量矩陣延後。
+
+### 2026-12-06 — 5/3 capacity integration — Claude Code
+
+- Goal: 在真 cluster 驗證硬上限配置（5 Actors / 3 slots）。
+- Changes: `tests/integration/test_capacity_5_3.py`（idle timeout 5 s 僅為縮短測試時間；60 s 預設已由 P4b 驗證）。
+- Verification: `uv run pytest tests/integration/test_capacity_5_3.py -s` → 1 passed（15.7 s）：`CAPACITY_5_3 max_pods=3 queue_wait_s={user1: 0.02, user2: 0.03, user3: 0.03, user4: 8.71, user5: 9.21}`；ALLOCATION_RESERVED 順序 = 提交順序（FIFO）；user4/5 等到前三位 idle 釋放後才配置；5/5 SUCCEEDED；測試後 namespace 無殘留 Pod。
+- 未完成：50 MiB workspace、重複實驗矩陣、OOM 矩陣仍 DEFERRED。
 
 ## Session log template (append actual entries)
 

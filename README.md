@@ -126,8 +126,8 @@ langgraph 1.2.25 + langgraph-checkpoint-postgres 3.2.1, FastAPI 0.165, Gradio 6.
 - Node failure is confirmed only from probe failures + a stale Node Lease with the API
   reachable (~27 s for a paused kind worker); arbitrary network partitions are not handled
   as HA. A force-deleted Pod object is treated as gone.
-- Not done / deferred: live LLM demo (needs a credential), 5 actors/3 slots and 50 MiB
-  matrices, OOM stress matrix, full controller-restart reconcile, per-Pod CPU/RAM metrics
+- Not done / deferred: live LLM demo (needs a credential), 50 MiB / repeated
+  experiment matrices, OOM stress matrix, full controller-restart reconcile, per-Pod CPU/RAM metrics
   (no metrics-server).
 
 ## Cleanup
