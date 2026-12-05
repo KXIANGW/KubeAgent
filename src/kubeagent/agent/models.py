@@ -102,9 +102,31 @@ def security_probe_trace() -> list[dict[str, Any]]:
     ]
 
 
+def run_tests_trace() -> list[dict[str, Any]]:
+    """Follow-up task: re-run the tests on the (restored) workspace."""
+    return [
+        {"content": "Re-running the project tests.",
+         "tool_calls": [{"name": "run_tests", "args": {}, "id": "verify_1"}]},
+        {"content": "Ran the test suite on the current workspace."},
+    ]
+
+
+def long_run_trace(seconds: int = 90) -> list[dict[str, Any]]:
+    """A single long tool call: the Actor stays RUNNING (never idle) while it executes."""
+    code = f"import time; time.sleep({seconds}); print('long work done')"
+    return [
+        {"content": "Running a long computation.",
+         "tool_calls": [{"name": "run_command", "args": {"argv": ["python3", "-c", code]},
+                         "id": "long_1"}]},
+        {"content": "Long computation finished."},
+    ]
+
+
 TRACES: dict[str, Callable[[], list[dict[str, Any]]]] = {
     "demo-bugfix": demo_bugfix_trace,
     "security-probe": security_probe_trace,
+    "run-tests": run_tests_trace,
+    "long-run": long_run_trace,
 }
 _TRACE_MARKER = re.compile(r"\[trace:([a-z0-9-]+)\]")
 

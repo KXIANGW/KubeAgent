@@ -371,6 +371,7 @@ class RuntimeController:
     def tick(self) -> None:
         self.scheduler_tick()
         self.quarantine_tick()
+        self.idle_tick()
         for hook in self.tick_hooks:
             hook()
 
@@ -389,6 +390,29 @@ class RuntimeController:
                 self._wake.set()
 
         self.executor.submit(job)
+
+    def idle_tick(self) -> list[str]:
+        """Idle Monitor: suspend Actors idle for ``idle_timeout_seconds`` (DB clock).
+
+        ``idle_since`` is only set while IDLE (schema CHECK), i.e. the task finished and
+        nothing is pending; RUNNING (waiting for the LLM or a long tool) is never idle.
+        The suspend itself re-checks status and pending tasks under the Actor row lock.
+        """
+        busy = self.busy_actors()
+        with self.db.tx() as conn:
+            rows = conn.execute(
+                "SELECT actor_id, EXTRACT(EPOCH FROM clock_timestamp() - idle_since) AS idle "
+                "FROM actors WHERE status='IDLE' AND idle_since <= clock_timestamp() - "
+                "make_interval(secs => %s) ORDER BY idle_since",
+                (self.settings.idle_timeout_seconds,)).fetchall()
+        due = [r for r in rows if r["actor_id"] not in busy]
+        for row in due:
+            self.emit(row["actor_id"], None, None, "IDLE_TIMEOUT",
+                      {"idle_seconds": round(float(row["idle"]), 3),
+                       "timeout_seconds": self.settings.idle_timeout_seconds})
+            self._submit_job(row["actor_id"], self.suspend_actor, row["actor_id"],
+                             "idle timeout")
+        return [r["actor_id"] for r in due]
 
     def busy_actors(self) -> set[str]:
         with self._inflight_lock:
@@ -656,6 +680,7 @@ class RuntimeController:
             if actor["status"] != A.IDLE or active:
                 return False
             epoch = actor["lease_epoch"]
+            started = time.monotonic()
             self._set_status(conn, actor, A.CHECKPOINTING, reason)
             conn.execute("UPDATE worker_slots SET state='RELEASING', updated_at=now() "
                          "WHERE actor_id=%s", (actor_id,))
@@ -663,6 +688,8 @@ class RuntimeController:
             self.lifecycle.before_suspend(self._context(actor, None))
         except Exception as exc:
             log.exception("checkpoint before suspend failed for %s", actor_id)
+            self.emit(actor_id, None, epoch, "SUSPEND_CHECKPOINT_FAILED",
+                      {"reason": f"{type(exc).__name__}: {exc}"[:500]})
             self.on_sandbox_lost(actor_id, epoch, f"checkpoint failed before suspend: {exc}",
                                  from_checkpointing=True)
             return False
@@ -683,7 +710,9 @@ class RuntimeController:
             self._set_status(conn, actor, A.SUSPENDED, reason, assignment_id=None,
                              pod_name=None, pod_uid=None, node_name=None)
             append_event(conn, "ACTOR_SUSPENDED", actor_id=actor_id, epoch=epoch,
-                         payload={"pod_deleted_confirmed": confirmed})
+                         payload={"pod_deleted_confirmed": confirmed, "reason": reason,
+                                  "pod": actor["pod_name"], "pod_uid": actor["pod_uid"],
+                                  "suspend_seconds": round(time.monotonic() - started, 3)})
             pending = conn.execute(
                 "SELECT task_id FROM tasks WHERE actor_id=%s AND status='PENDING'",
                 (actor_id,)).fetchone()

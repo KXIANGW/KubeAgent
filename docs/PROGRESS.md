@@ -5,15 +5,15 @@
 ## Current state
 
 - Demo target: 2026-12-10（Asia/Taipei，確切時段未確認）；建議 12/09 feature freeze。
-- Core status: IN PROGRESS（P0–P4a VERIFIED；P3 live LLM BLOCKED）；priority enhancement: DEFERRED until core ready.
+- Core status: IN PROGRESS（P0–P4b VERIFIED；P3 live LLM BLOCKED）；priority enhancement: DEFERRED until core ready.
 - Checkpoint backend: 尚未選定（優先 exact-ID PostgresSaver，60 分鐘 PoC 失敗採核准 JSONB）。
-- Current milestone: **P4b — IN PROGRESS**
+- Current milestone: **P5a — IN PROGRESS**
 - Actual Git branch / last commit: `main`；以 `git log -1` 取得
 - Environment: 整合主機 `kk-linux`（Ubuntu 24.04.3, kernel 7.0.0-44-generic, x86_64, 20 CPU, 31 GiB RAM, ~196 GiB free）；user `kk` 屬 `docker` group，無 passwordless sudo
 - Docker / kind / gVisor: Docker 28.5.1；kind v0.33.0 cluster `kubeagent`（node `kindest/node:v1.37.0@sha256:a1ed56cf…`, containerd 2.3.4, kindnetd v20260820）；gVisor `release-20261130.0` bundle（sha512 `8550a08e…4aaf`）以 extraMounts 掛載於兩 worker，RuntimeClass `gvisor`→handler `runsc` 實測可用
 - LLM provider / credential: adapter `anthropic`（langchain-anthropic, default model `claude-opus-5-5`）已實作；主機上無 ANTHROPIC_API_KEY / `ant` 登入 → live LLM demo BLOCKED（需使用者提供 credential）。本機 Ollama 只有 `llama3.2:1b`（CPU），不適合作為 tool-calling demo。
 - Blocking issue: 無。inotify 已由使用者調整為 512 / 524288（2026-12-06 驗證）
-- Next action: P4b 60 秒 idle suspend / resume。
+- Next action: P5a Pod watch/relist 主動偵測 + recovery time 量測。
 
 ## Milestone tracker
 
@@ -24,7 +24,7 @@
 | P2 Actor runtime | VERIFIED | `tests/runtime` 19 passed（FakeKube + 真實 PG）；`tests/integration/test_p2_runtime.py` 真實 kind 3 actors/2 slots 通過；全套 87 passed | `feat: implement actor lifecycle and worker allocation` |
 | P3 Coding agent/tools | VERIFIED (deterministic) / live LLM BLOCKED | `tests/integration/test_p3_agent.py` 3 passed（scripted bugfix trace 實際在 gVisor sandbox 執行 pytest 由 2 failed→4 passed；security probe trace）；unit policy/tools 全過；全套 156 passed | `feat: integrate coding agent and sandbox tools` |
 | P4a Checkpoint consistency | VERIFIED（Plan A：PostgresSaver exact checkpoint ID） | `tests/runtime/test_checkpoint_manager.py` 8 passed；`tests/integration/test_p4a_recovery.py` 2 passed（每個 tool step 配對 RP；step 3 後刪 Pod → 新 Pod 從 RP3 恢復，只執行 call_4/5）；全套 166 passed | `feat: add workflow and workspace recovery points` |
-| P4b Suspend/resume | NOT STARTED | — | — |
+| P4b Suspend/resume | VERIFIED | `tests/runtime/test_idle_suspend.py` 5 passed；`tests/integration/test_p4b_suspend_resume.py`（正式 60 s）1 passed：idle→suspend 61.5 s、90 s tool 未被回收、resume 新 Pod UID + 保留程式碼/對話；全套 172 passed | `feat: implement actor suspend and resume` |
 | P5a Pod Recovery (core) | NOT STARTED | — | — |
 | P5b Node pause/fast detection (priority enhancement) | DEFERRED | Core ready 後優先 | — |
 | P6a UI | NOT STARTED | — | — |
@@ -118,6 +118,17 @@ Valid status: NOT STARTED / IN PROGRESS / BLOCKED / VERIFIED / DEFERRED. VERIFIE
   - 全套 `uv run pytest -q` → 166 passed；`ruff check` clean；測試後 sandbox namespace 無殘留 Pod；測試 bucket 每次建立後刪除。
 - Notes: 此階段的 Pod 遺失是由下一次 exec 失敗偵測；Pod watch/relist 主動偵測與恢復時間量測屬 P5a。
 - Next exact step: P4b idle monitor（60 秒）→ suspend（驗證已提交 task_done RP、刪 Pod、確認後釋放 slot）→ 新任務 resume。
+
+### 2026-12-06 — Phase P4b — Claude Code
+
+- Goal: 60 秒 Idle Monitor 回收 sandbox，新請求從 committed RP 恢復。
+- Changes: `RuntimeController.idle_tick()`（每個 control loop tick；以 DB `clock_timestamp() - idle_since` 判斷；`idle_since` 只在 IDLE 時存在（schema CHECK），所以 RUNNING／等 LLM／長工具都不算 idle；排除 in-flight actor；發 `IDLE_TIMEOUT` 後以背景 job 呼叫 `suspend_actor`）。`suspend_actor` 仍在 actor row lock 下重新檢查 IDLE 與無 pending task（CAS），`CheckpointManager.before_suspend` 驗證最後成功任務已有 `task_done` RP，刪 Pod 並確認後才釋放 slot；`ACTOR_SUSPENDED` 新增 reason/pod/pod_uid/suspend_seconds。snapshot 驗證失敗 → `SUSPEND_CHECKPOINT_FAILED` + fencing/recovery path，不發 `ACTOR_SUSPENDED`。Scripted traces 新增 `run-tests`（後續任務）、`long-run`（單一 90 s 工具）。
+- Verification commands and actual results:
+  - `uv run pytest tests/runtime/test_idle_suspend.py` → 5 passed（短 timeout + FakeKube）：timeout 後才 suspend、Pod 刪除且 slot FREE；RUNNING（gate 未放行）經過 4 個 timeout 仍 RUNNING 且無 IDLE_TIMEOUT；3 actors/2 slots 第三個 actor QUEUED，前一 actor idle 釋放後自動執行且持有 slot ≤ 2；suspend 後新請求 `RESUME` 排隊、新 Pod UID；before_suspend 失敗 → 無 ACTOR_SUSPENDED、有 SUSPEND_CHECKPOINT_FAILED / ACTOR_FENCED。既有 P2 測試已涵蓋 CHECKPOINTING 期間新請求 deferred 後不遺失。
+  - `uv run pytest tests/integration/test_p4b_suspend_resume.py -s`（真 kind + gVisor + RustFS，**正式 `idle_timeout_seconds=60`**）→ 1 passed，實測 `idle_to_suspend_s=61.467 suspend_s=1.321 long_tool_ms=90141 resume_restore_s=0.331 resume_total_s=1.138`：Pod 確實刪除（kubectl NotFound），actor_id/thread_id 保留，RP = 前一任務 `task_done`；actor 2 同時執行 90 s 工具全程 RUNNING、無 IDLE_TIMEOUT；新請求 → `RESUME` → 不同 Pod UID → `WORKSPACE_RESTORED`(rp) → run_tests SUCCESS（修正後程式碼保留）→ committed workflow 含兩個使用者訊息（對話保留）。
+  - 全套 `uv run pytest -q` → 172 passed（209 s）；ruff clean；無殘留 Pod。
+- Deferred（依 PLAN）：精確第 59 秒及大量競態測試。
+- Next exact step: P5a。
 
 ## Session log template (append actual entries)
 
