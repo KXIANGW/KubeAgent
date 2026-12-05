@@ -123,6 +123,11 @@ class RuntimeController:
         self._thread: threading.Thread | None = None
         self._inflight: set[str] = set()
         self._inflight_lock = threading.Lock()
+        self._pod_check = threading.Event()  # set by the Pod watch to force a relist
+        self._last_relist = 0.0
+        self._api_down = False
+        self._lost_pending: set[tuple[str, int]] = set()
+        self._watch_thread: threading.Thread | None = None
         self.tick_hooks: list[Any] = []  # extra periodic work (idle monitor, failure detector)
 
     # ------------------------------------------------------------------ bootstrap
@@ -351,6 +356,13 @@ class RuntimeController:
         self._thread = threading.Thread(target=self._loop, name="kubeagent-control",
                                         daemon=True)
         self._thread.start()
+        watch = getattr(self.kube, "watch_pods", None)
+        if watch is not None and (self._watch_thread is None
+                                  or not self._watch_thread.is_alive()):
+            self._watch_thread = threading.Thread(
+                target=watch, args=(self._on_pod_event, self._stop),
+                name="kubeagent-pod-watch", daemon=True)
+            self._watch_thread.start()
 
     def stop(self, wait: bool = True) -> None:
         self._stop.set()
@@ -371,6 +383,7 @@ class RuntimeController:
     def tick(self) -> None:
         self.scheduler_tick()
         self.quarantine_tick()
+        self.pod_monitor_tick()
         self.idle_tick()
         for hook in self.tick_hooks:
             hook()
@@ -390,6 +403,89 @@ class RuntimeController:
                 self._wake.set()
 
         self.executor.submit(job)
+
+    def _on_pod_event(self, event_type: str, pod: PodRef) -> None:
+        if event_type in ("DELETED", "MODIFIED") and (
+                event_type == "DELETED" or pod.deleting or pod.phase in ("Failed", "Succeeded")):
+            self._pod_check.set()
+            self._wake.set()
+
+    def pod_monitor_tick(self, *, force: bool = False) -> list[str]:
+        """Detect lost sandbox Pods of Actors holding a worker (watch-triggered relist).
+
+        Lost = Pod absent / replaced (UID differs), deleted by someone else, terminal
+        phase or terminated container. An API failure is *not* a worker failure: nothing
+        is fenced while the API is unavailable.
+        """
+        now = time.monotonic()
+        triggered = self._pod_check.is_set()
+        if not (force or triggered or now - self._last_relist >= self.settings.pod_relist_seconds):
+            return []
+        self._pod_check.clear()
+        self._last_relist = now
+        with self.db.tx() as conn:
+            actors = conn.execute(
+                "SELECT actor_id, lease_epoch, status, pod_name, pod_uid FROM actors "
+                "WHERE status IN ('RUNNING','IDLE') AND pod_uid IS NOT NULL").fetchall()
+        if not actors:
+            return []
+        try:
+            pods = {p.name: p for p in self.kube.list_managed_pods()}
+        except KubeUnavailable as exc:
+            if not self._api_down:
+                self._api_down = True
+                self.emit_system("KUBE_API_UNAVAILABLE", {"error": str(exc)[:300]})
+            return []
+        if self._api_down:
+            self._api_down = False
+            self.emit_system("KUBE_API_AVAILABLE", {})
+        lost = []
+        for actor in actors:
+            key = (actor["actor_id"], actor["lease_epoch"])
+            if key in self._lost_pending:
+                continue
+            pod = pods.get(actor["pod_name"])
+            gone = False
+            if pod is None or pod.uid != actor["pod_uid"]:
+                try:  # confirm with a direct read before declaring the Pod gone
+                    current = self.kube.get_pod(actor["pod_name"])
+                except KubeUnavailable:
+                    continue
+                if current is not None and current.uid == actor["pod_uid"]:
+                    pod = current
+                else:
+                    gone = True
+            reason = None
+            if gone:
+                reason = "pod deleted"
+            elif pod.deleting:
+                reason = "pod terminating (not initiated by the controller)"
+            elif pod.phase in ("Failed", "Succeeded"):
+                reason = f"pod {pod.phase}: {pod.reason or 'unknown'}"
+            elif pod.reason in ("Terminated", "Error", "OOMKilled", "Completed",
+                                "ContainerCannotRun"):
+                reason = f"container terminated: {pod.reason}"
+            if reason is None:
+                continue
+            self._lost_pending.add(key)
+            lost.append(actor["actor_id"])
+            self.emit(actor["actor_id"], None, actor["lease_epoch"], "SANDBOX_LOST_DETECTED",
+                      {"pod": actor["pod_name"], "pod_uid": actor["pod_uid"],
+                       "status": actor["status"], "reason": reason,
+                       "trigger": "watch" if triggered else "relist"})
+            self._submit_job(actor["actor_id"], self._handle_lost, actor["actor_id"],
+                             actor["lease_epoch"], reason, gone)
+        return lost
+
+    def _handle_lost(self, actor_id: str, epoch: int, reason: str, gone: bool) -> None:
+        try:
+            self.on_sandbox_lost(actor_id, epoch, reason, pod_confirmed_gone=gone)
+        finally:
+            self._lost_pending.discard((actor_id, epoch))
+
+    def emit_system(self, event_type: str, payload: dict[str, Any]) -> None:
+        with self.db.tx() as conn:
+            append_event(conn, event_type, payload=payload)
 
     def idle_tick(self) -> list[str]:
         """Idle Monitor: suspend Actors idle for ``idle_timeout_seconds`` (DB clock).

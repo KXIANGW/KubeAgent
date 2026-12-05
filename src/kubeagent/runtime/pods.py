@@ -300,6 +300,31 @@ class RealKube:
             raise KubeUnavailable(str(exc)) from exc
         return [_pod_ref(p) for p in pods.items]
 
+    def watch_pods(self, on_event: Any, stop: Any) -> None:
+        """Blocking Pod watch (run in a thread): calls ``on_event(type, PodRef)``.
+
+        The watch only *triggers* a check; the controller decides from a fresh list, so a
+        dropped or reordered watch event cannot cause a wrong decision (bounded relist).
+        """
+        from kubernetes import watch
+
+        while not stop.is_set():
+            watcher = watch.Watch()
+            try:
+                for event in watcher.stream(
+                        self.api.list_namespaced_pod, self.namespace,
+                        label_selector=f"app.kubernetes.io/managed-by={MANAGED_BY}",
+                        timeout_seconds=30, _request_timeout=40):
+                    if stop.is_set():
+                        break
+                    obj = event.get("object")
+                    if obj is not None and getattr(obj, "metadata", None) is not None:
+                        on_event(event.get("type"), _pod_ref(obj))
+            except Exception:  # API restarts, timeouts: back off; relist still runs
+                stop.wait(1.0)
+            finally:
+                watcher.stop()
+
 
 # --------------------------------------------------------------------------- fake client
 
@@ -378,3 +403,11 @@ class FakeKube:
     def kill(self, name: str) -> None:
         with self._lock:
             self.pods.pop(name, None)
+
+    def set_state(self, name: str, **changes: Any) -> None:
+        """Simulate a status change, e.g. phase='Failed', reason='Error', deleting=True."""
+        import dataclasses
+
+        with self._lock:
+            pod = self.pods[name]
+            self.pods[name] = dataclasses.replace(pod, **changes)

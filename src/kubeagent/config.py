@@ -64,6 +64,7 @@ class Settings(BaseSettings):
     recovery_retry_limit: int = Field(default=2, ge=0, le=5)
 
     # --- Failure detection (P5) ---
+    pod_relist_seconds: float = Field(default=2.0, gt=0, le=60)
     probe_period_seconds: float = Field(default=5.0, gt=0, le=60)
     probe_timeout_seconds: float = Field(default=2.0, gt=0, le=60)
     probe_failure_threshold: int = Field(default=3, ge=1, le=10)

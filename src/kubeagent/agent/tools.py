@@ -163,6 +163,9 @@ class SandboxTools:
             result.truncated = res.stdout_truncated or res.stderr_truncated
             if res.transport_error:
                 raise SandboxLost(f"exec transport failed: {res.transport_error}")
+            # A result that arrives after this assignment was fenced (e.g. the Pod was
+            # lost and recovery started) is stale: reject it instead of recording it.
+            self.ctx.ensure_current()
             if res.timed_out:
                 result.status = "TIMEOUT"
                 # The local kill does not stop the remote process: reap and verify, or

@@ -5,15 +5,15 @@
 ## Current state
 
 - Demo target: 2026-12-10（Asia/Taipei，確切時段未確認）；建議 12/09 feature freeze。
-- Core status: IN PROGRESS（P0–P4b VERIFIED；P3 live LLM BLOCKED）；priority enhancement: DEFERRED until core ready.
+- Core status: IN PROGRESS（P0–P5a VERIFIED；P3 live LLM BLOCKED）；priority enhancement: DEFERRED until core ready.
 - Checkpoint backend: 尚未選定（優先 exact-ID PostgresSaver，60 分鐘 PoC 失敗採核准 JSONB）。
-- Current milestone: **P5a — IN PROGRESS**
+- Current milestone: **P6a — IN PROGRESS**
 - Actual Git branch / last commit: `main`；以 `git log -1` 取得
 - Environment: 整合主機 `kk-linux`（Ubuntu 24.04.3, kernel 7.0.0-44-generic, x86_64, 20 CPU, 31 GiB RAM, ~196 GiB free）；user `kk` 屬 `docker` group，無 passwordless sudo
 - Docker / kind / gVisor: Docker 28.5.1；kind v0.33.0 cluster `kubeagent`（node `kindest/node:v1.37.0@sha256:a1ed56cf…`, containerd 2.3.4, kindnetd v20260820）；gVisor `release-20261130.0` bundle（sha512 `8550a08e…4aaf`）以 extraMounts 掛載於兩 worker，RuntimeClass `gvisor`→handler `runsc` 實測可用
 - LLM provider / credential: adapter `anthropic`（langchain-anthropic, default model `claude-opus-5-5`）已實作；主機上無 ANTHROPIC_API_KEY / `ant` 登入 → live LLM demo BLOCKED（需使用者提供 credential）。本機 Ollama 只有 `llama3.2:1b`（CPU），不適合作為 tool-calling demo。
 - Blocking issue: 無。inotify 已由使用者調整為 512 / 524288（2026-12-06 驗證）
-- Next action: P5a Pod watch/relist 主動偵測 + recovery time 量測。
+- Next action: P6a 單頁 FastAPI + Gradio UI（demo auth、ownership、durable events）。
 
 ## Milestone tracker
 
@@ -25,7 +25,7 @@
 | P3 Coding agent/tools | VERIFIED (deterministic) / live LLM BLOCKED | `tests/integration/test_p3_agent.py` 3 passed（scripted bugfix trace 實際在 gVisor sandbox 執行 pytest 由 2 failed→4 passed；security probe trace）；unit policy/tools 全過；全套 156 passed | `feat: integrate coding agent and sandbox tools` |
 | P4a Checkpoint consistency | VERIFIED（Plan A：PostgresSaver exact checkpoint ID） | `tests/runtime/test_checkpoint_manager.py` 8 passed；`tests/integration/test_p4a_recovery.py` 2 passed（每個 tool step 配對 RP；step 3 後刪 Pod → 新 Pod 從 RP3 恢復，只執行 call_4/5）；全套 166 passed | `feat: add workflow and workspace recovery points` |
 | P4b Suspend/resume | VERIFIED | `tests/runtime/test_idle_suspend.py` 5 passed；`tests/integration/test_p4b_suspend_resume.py`（正式 60 s）1 passed：idle→suspend 61.5 s、90 s tool 未被回收、resume 新 Pod UID + 保留程式碼/對話；全套 172 passed | `feat: implement actor suspend and resume` |
-| P5a Pod Recovery (core) | NOT STARTED | — | — |
+| P5a Pod Recovery (core) | VERIFIED | `tests/runtime/test_pod_monitor.py` 7 passed；`tests/integration/test_p5a_pod_recovery.py` 2 次實測：detect 0.067/0.083 s（watch）、新 worker ready 2.27/2.28 s、task 完成 23.98/23.90 s（含重跑 20 s 未提交步驟）；全套 181 passed | `feat: recover actors after sandbox pod failures` |
 | P5b Node pause/fast detection (priority enhancement) | DEFERRED | Core ready 後優先 | — |
 | P6a UI | NOT STARTED | — | — |
 | P6b Security | NOT STARTED | — | — |
@@ -129,6 +129,21 @@ Valid status: NOT STARTED / IN PROGRESS / BLOCKED / VERIFIED / DEFERRED. VERIFIE
   - 全套 `uv run pytest -q` → 172 passed（209 s）；ruff clean；無殘留 Pod。
 - Deferred（依 PLAN）：精確第 59 秒及大量競態測試。
 - Next exact step: P5a。
+
+### 2026-12-06 — Phase P5a — Claude Code
+
+- Goal: 真實 sandbox Pod 被外部刪除／終止時主動偵測並從 committed RP 恢復。
+- Changes: `RealKube.watch_pods()`（背景 watch thread，只觸發檢查）+ `RuntimeController.pod_monitor_tick()`（watch 觸發或每 `pod_relist_seconds=2` 有界 relist；只看 RUNNING/IDLE 且有 pod_uid 的 Actor；判定 lost：Pod 不存在或 UID 不同（再以 get 確認）、非 controller 發起的 deletionTimestamp、Failed/Succeeded、container terminated/OOMKilled）。偵測發 `SANDBOX_LOST_DETECTED`（trigger watch/relist），背景 job 呼叫既有 `on_sandbox_lost`（fencing epoch+1 → 確認舊 Pod 已消失才釋放 slot，否則 QUARANTINED → 依 RP 以 `RECOVERY` 重新排隊，最多 2 次 retry → FAILED；IDLE 無任務 → SUSPENDED）。API 失敗 → 只發一次 `KUBE_API_UNAVAILABLE`，不 fence 任何 Actor。`SandboxTools` 在 exec 結果回來後再檢查 fencing，舊 epoch 的結果（例如 Pod 被刪時 exit 143）被拒絕而非記錄。新增 `slow-bugfix` trace（修正後執行 20 s 步驟，用於故障注入 demo）。
+- Verification commands and actual results:
+  - `uv run pytest tests/runtime/test_pod_monitor.py` → 7 passed：RUNNING Pod 刪除 → 偵測一次、舊 context 不再 current、新 Pod/新 epoch 以 RECOVERY 重跑同一 task；Failed / OOMKilled 偵測並刪除後才換 Pod；IDLE Pod 遺失 → SUSPENDED 且 slot FREE；API unavailable 期間不 fence、恢復後仍 RUNNING；外部刪除但未確認停止 → slot QUARANTINED、Actor 停在 QUEUED、不建立超額 Pod，確認消失後才重新分配；連續失去 Pod → retry 上限後 task/actor FAILED。
+  - `uv run pytest tests/unit/test_tools.py` → fenced 後回來的結果拋 StaleAssignment、不產生 TOOL_CALL。
+  - `uv run pytest tests/integration/test_p5a_pod_recovery.py -s`（真 kind + gVisor + RustFS；第 4 步 RP 提交後 3 s 於 20 s 慢步驟中 `kubectl delete pod --wait=false`）→ passed，兩次實測（第二次為全套 regression 內）：
+    - `detect_s=0.067 trigger=watch fenced_s=0.070 new_worker_ready_s=2.267 restore_s=0.329 resumed_s=2.282 task_done_s=23.978`
+    - `detect_s=0.083 trigger=watch fenced_s=0.088 new_worker_ready_s=2.282 restore_s=0.344 resumed_s=2.302 task_done_s=23.900`
+    - 驗證：call_1–call_4 只在舊 epoch 執行一次（已提交不重做）；新 epoch 執行 call_slow、call_5 皆 SUCCESS；`WORKFLOW_RESUMED` step=4；新 Pod UID 不同且 calc.py = 修正版；task SUCCEEDED。
+  - 全套 `uv run pytest -q` → 181 passed（249 s）；ruff clean；無殘留 Pod。
+- Notes: 時間以 PostgreSQL `clock_timestamp()` 從注入當下起算。Node 失聯（docker pause）、Lease/active probe 屬 P5b（priority enhancement，DEFERRED）。
+- Next exact step: P6a UI。
 
 ## Session log template (append actual entries)
 

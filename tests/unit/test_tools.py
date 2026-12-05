@@ -21,6 +21,12 @@ class FakeCtx:
     def emit(self, event_type, payload):
         self.events.append((event_type, payload))
 
+    def ensure_current(self):
+        if getattr(self, "fenced", False):
+            from kubeagent.runtime.runner import StaleAssignment
+
+            raise StaleAssignment("fenced")
+
 
 def tools(ctx):
     return SandboxTools(ctx)  # type: ignore[arg-type]
@@ -83,3 +89,15 @@ def test_write_file_content_goes_via_stdin_and_event_omits_body():
 
 def test_redaction():
     assert redact("key=supersecret123", ["supersecret123"]) == "key=[REDACTED]"
+
+
+def test_result_after_fencing_is_rejected_not_recorded():
+    import pytest
+
+    from kubeagent.runtime.runner import StaleAssignment
+
+    ctx = FakeCtx([ExecResult(143, b"", b"", False, False, False, False, 1.0)])
+    ctx.fenced = True  # recovery started while the command was running
+    with pytest.raises(StaleAssignment):
+        tools(ctx).call("run_command", {"argv": ["python3", "main.py"]}, "c")
+    assert ctx.events == []
