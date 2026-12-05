@@ -1,0 +1,119 @@
+-- KubeAgent schema v1. PostgreSQL is the single source of truth for actors, tasks,
+-- allocation queue, worker slots, recovery points and durable events.
+-- Invariants are enforced with constraints, not just application code.
+
+CREATE TABLE IF NOT EXISTS schema_version (
+    version     integer PRIMARY KEY,
+    applied_at  timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS users (
+    user_id       text PRIMARY KEY,
+    display_name  text NOT NULL,
+    credential_hash text NOT NULL,  -- scrypt hash of the demo password
+    created_at    timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS actors (
+    actor_id                  text PRIMARY KEY,
+    user_id                   text NOT NULL UNIQUE REFERENCES users(user_id),
+    thread_id                 text NOT NULL UNIQUE,
+    status                    text NOT NULL DEFAULT 'CREATED' CHECK (status IN (
+                                  'CREATED', 'QUEUED', 'RESTORING', 'RUNNING', 'IDLE',
+                                  'CHECKPOINTING', 'SUSPENDED', 'RECOVERING', 'FAILED')),
+    lease_epoch               bigint NOT NULL DEFAULT 0,
+    assignment_id             text,
+    pod_name                  text,
+    pod_uid                   text,
+    node_name                 text,
+    idle_since                timestamptz,
+    last_health_check         timestamptz,
+    current_recovery_point_id bigint,
+    recovery_attempts         integer NOT NULL DEFAULT 0,
+    image_version             text,
+    status_reason             text,
+    created_at                timestamptz NOT NULL DEFAULT now(),
+    updated_at                timestamptz NOT NULL DEFAULT now(),
+    CHECK ((status = 'IDLE') = (idle_since IS NOT NULL))
+);
+
+CREATE TABLE IF NOT EXISTS tasks (
+    task_id       text PRIMARY KEY,
+    actor_id      text NOT NULL REFERENCES actors(actor_id),
+    prompt        text NOT NULL,
+    status        text NOT NULL DEFAULT 'PENDING' CHECK (status IN (
+                      'PENDING', 'RUNNING', 'SUCCEEDED', 'FAILED')),
+    attempt       integer NOT NULL DEFAULT 0,
+    result        jsonb,
+    error         text,
+    created_at    timestamptz NOT NULL DEFAULT clock_timestamp(),
+    started_at    timestamptz,
+    completed_at  timestamptz
+);
+-- One Actor processes exactly one task at a time.
+CREATE UNIQUE INDEX IF NOT EXISTS tasks_one_active_per_actor
+    ON tasks (actor_id) WHERE status IN ('PENDING', 'RUNNING');
+
+CREATE TABLE IF NOT EXISTS worker_slots (
+    slot_id        integer PRIMARY KEY CHECK (slot_id BETWEEN 1 AND 3),
+    state          text NOT NULL DEFAULT 'FREE' CHECK (state IN (
+                       'FREE', 'RESERVED', 'ASSIGNED', 'RELEASING', 'QUARANTINED')),
+    actor_id       text UNIQUE REFERENCES actors(actor_id),
+    assignment_id  text UNIQUE,
+    lease_epoch    bigint,
+    pod_name       text,
+    pod_uid        text,
+    node_name      text,
+    probe_state    text,
+    note           text,
+    updated_at     timestamptz NOT NULL DEFAULT now(),
+    CHECK (state <> 'FREE' OR (actor_id IS NULL AND pod_name IS NULL AND assignment_id IS NULL)),
+    CHECK (state NOT IN ('RESERVED', 'ASSIGNED') OR actor_id IS NOT NULL)
+);
+
+CREATE TABLE IF NOT EXISTS allocation_queue (
+    queue_id     bigserial PRIMARY KEY,
+    actor_id     text NOT NULL REFERENCES actors(actor_id),
+    task_id      text REFERENCES tasks(task_id),
+    reason       text NOT NULL CHECK (reason IN ('FIRST_RUN', 'RESUME', 'RECOVERY')),
+    status       text NOT NULL DEFAULT 'WAITING' CHECK (status IN (
+                     'WAITING', 'ALLOCATING', 'DONE', 'CANCELLED', 'FAILED')),
+    attempt      integer NOT NULL DEFAULT 0,
+    enqueued_at  timestamptz NOT NULL DEFAULT clock_timestamp(),
+    updated_at   timestamptz NOT NULL DEFAULT clock_timestamp()
+);
+-- One active allocation per Actor; FIFO by (enqueued_at, queue_id).
+CREATE UNIQUE INDEX IF NOT EXISTS allocation_one_active_per_actor
+    ON allocation_queue (actor_id) WHERE status IN ('WAITING', 'ALLOCATING');
+CREATE INDEX IF NOT EXISTS allocation_fifo
+    ON allocation_queue (enqueued_at, queue_id) WHERE status = 'WAITING';
+
+CREATE TABLE IF NOT EXISTS recovery_points (
+    rp_id                    bigserial PRIMARY KEY,
+    actor_id                 text NOT NULL REFERENCES actors(actor_id),
+    task_id                  text REFERENCES tasks(task_id),
+    state_backend            text NOT NULL,
+    workflow_state           jsonb NOT NULL,
+    workflow_schema_version  integer NOT NULL,
+    step_id                  integer NOT NULL,
+    workspace_key            text NOT NULL,
+    workspace_sha256         text NOT NULL,
+    workspace_bytes          bigint NOT NULL,
+    workspace_files          integer NOT NULL,
+    image_version            text NOT NULL,
+    epoch                    bigint NOT NULL,
+    committed_at             timestamptz NOT NULL DEFAULT clock_timestamp()
+);
+CREATE INDEX IF NOT EXISTS recovery_points_actor ON recovery_points (actor_id, rp_id);
+
+CREATE TABLE IF NOT EXISTS events (
+    event_id    bigserial PRIMARY KEY,
+    actor_id    text REFERENCES actors(actor_id),
+    task_id     text,
+    event_type  text NOT NULL,
+    payload     jsonb NOT NULL DEFAULT '{}'::jsonb,
+    epoch       bigint,
+    created_at  timestamptz NOT NULL DEFAULT clock_timestamp()
+);
+CREATE INDEX IF NOT EXISTS events_actor_cursor ON events (actor_id, event_id);
+CREATE INDEX IF NOT EXISTS events_task_cursor ON events (task_id, event_id);

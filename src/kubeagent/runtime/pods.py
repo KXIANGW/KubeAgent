@@ -1,0 +1,380 @@
+"""Sandbox Pod spec and Kubernetes API access for the runtime controller.
+
+Every assignment gets a clean Pod with a deterministic name derived from the Actor and
+its lease epoch, so an ambiguous create can be resolved by looking the name up instead
+of blindly creating a second Pod. Pods are never reused across assignments.
+"""
+
+from __future__ import annotations
+
+import threading
+import time
+import uuid
+from dataclasses import dataclass, field
+from typing import Any, Protocol
+
+from kubeagent.config import Settings
+
+MANAGED_BY = "kubeagent"
+SANDBOX_APP = "kubeagent-sandbox"
+LABEL_ACTOR = "kubeagent.io/actor"
+LABEL_ASSIGNMENT = "kubeagent.io/assignment"
+LABEL_EPOCH = "kubeagent.io/epoch"
+LABEL_SLOT = "kubeagent.io/slot"
+CONTAINER = "sandbox"
+
+
+class KubeUnavailable(Exception):  # noqa: N818
+    """API call failed in a way that does not tell us the real Pod state."""
+
+
+class PodAlreadyExists(Exception):  # noqa: N818
+    pass
+
+
+class PodFailed(Exception):  # noqa: N818
+    """The Pod reached a terminal or unschedulable state before becoming Ready."""
+
+
+@dataclass(frozen=True)
+class PodRef:
+    name: str
+    uid: str
+    node: str | None
+    phase: str
+    ready: bool
+    labels: dict[str, str] = field(default_factory=dict)
+    deleting: bool = False
+    reason: str | None = None
+
+
+def sandbox_pod_name(actor_id: str, epoch: int) -> str:
+    return f"ka-{actor_id}-e{epoch}"
+
+
+def build_sandbox_pod(
+    settings: Settings,
+    *,
+    name: str,
+    actor_id: str,
+    assignment_id: str,
+    epoch: int,
+    slot_id: int,
+) -> dict[str, Any]:
+    """Hardened sandbox Pod manifest (PROJECT_SPEC section 10)."""
+    spec: dict[str, Any] = {
+        "automountServiceAccountToken": False,
+        "enableServiceLinks": False,
+        "hostNetwork": False,
+        "hostPID": False,
+        "hostIPC": False,
+        "restartPolicy": "Never",
+        "terminationGracePeriodSeconds": 5,
+        "nodeSelector": {"kubeagent.io/role": "sandbox"},
+        "securityContext": {
+            "runAsNonRoot": True,
+            "runAsUser": 10001,
+            "runAsGroup": 10001,
+            "fsGroup": 10001,
+            "seccompProfile": {"type": "RuntimeDefault"},
+        },
+        "affinity": {
+            "podAntiAffinity": {
+                "preferredDuringSchedulingIgnoredDuringExecution": [
+                    {
+                        "weight": 50,
+                        "podAffinityTerm": {
+                            "topologyKey": "kubernetes.io/hostname",
+                            "labelSelector": {
+                                "matchLabels": {"app.kubernetes.io/name": SANDBOX_APP}
+                            },
+                        },
+                    }
+                ]
+            }
+        },
+        "containers": [
+            {
+                "name": CONTAINER,
+                "image": settings.sandbox_image,
+                "imagePullPolicy": "IfNotPresent",
+                "securityContext": {
+                    "allowPrivilegeEscalation": False,
+                    "readOnlyRootFilesystem": True,
+                    "privileged": False,
+                    "capabilities": {"drop": ["ALL"]},
+                },
+                "resources": {
+                    "requests": {
+                        "cpu": settings.sandbox_cpu_request,
+                        "memory": settings.sandbox_memory_request,
+                        "ephemeral-storage": "64Mi",
+                    },
+                    "limits": {
+                        "cpu": settings.sandbox_cpu_limit,
+                        "memory": settings.sandbox_memory_limit,
+                        "ephemeral-storage": "160Mi",
+                    },
+                },
+                "volumeMounts": [
+                    {"name": "workspace", "mountPath": "/workspace"},
+                    {"name": "tmp", "mountPath": "/tmp"},  # noqa: S108 - pod-local emptyDir
+                ],
+            }
+        ],
+        "volumes": [
+            {"name": "workspace", "emptyDir": {"sizeLimit": "64Mi"}},
+            {"name": "tmp", "emptyDir": {"sizeLimit": "64Mi"}},
+        ],
+    }
+    if settings.sandbox_runtime == "gvisor":
+        spec["runtimeClassName"] = "gvisor"
+    return {
+        "apiVersion": "v1",
+        "kind": "Pod",
+        "metadata": {
+            "name": name,
+            "namespace": settings.sandbox_namespace,
+            "labels": {
+                "app.kubernetes.io/name": SANDBOX_APP,
+                "app.kubernetes.io/managed-by": MANAGED_BY,
+                LABEL_ACTOR: actor_id,
+                LABEL_ASSIGNMENT: assignment_id,
+                LABEL_EPOCH: str(epoch),
+                LABEL_SLOT: str(slot_id),
+            },
+        },
+        "spec": spec,
+    }
+
+
+class KubeClient(Protocol):
+    def create_pod(self, manifest: dict[str, Any]) -> PodRef: ...
+
+    def get_pod(self, name: str) -> PodRef | None:
+        """``None`` means confirmed absent (HTTP 404). Raises KubeUnavailable otherwise."""
+        ...
+
+    def delete_pod(self, name: str, uid: str | None) -> None:
+        """Delete with UID precondition. Absent Pod is not an error."""
+        ...
+
+    def list_managed_pods(self) -> list[PodRef]: ...
+
+
+def wait_pod_ready(kube: KubeClient, name: str, timeout: float, poll: float = 0.25) -> PodRef:
+    deadline = time.monotonic() + timeout
+    while True:
+        pod = kube.get_pod(name)
+        if pod is None:
+            raise PodFailed(f"pod {name} disappeared before becoming ready")
+        if pod.ready and pod.phase == "Running":
+            return pod
+        if pod.phase in ("Failed", "Succeeded") or pod.deleting:
+            raise PodFailed(f"pod {name} terminal: phase={pod.phase} reason={pod.reason}")
+        if pod.reason in ("ErrImagePull", "ImagePullBackOff", "CreateContainerConfigError",
+                          "CreateContainerError", "InvalidImageName"):
+            raise PodFailed(f"pod {name} cannot start: {pod.reason}")
+        if time.monotonic() >= deadline:
+            raise TimeoutError(f"pod {name} not ready within {timeout}s")
+        time.sleep(poll)
+
+
+def wait_pod_gone(kube: KubeClient, name: str, uid: str | None, timeout: float,
+                  poll: float = 0.25) -> bool:
+    """True once the Pod with ``uid`` is confirmed absent. False on timeout / unknown."""
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            pod = kube.get_pod(name)
+        except KubeUnavailable:
+            pod = PodRef(name, uid or "?", None, "Unknown", False)
+        if pod is None or (uid is not None and pod.uid != uid):
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(poll)
+
+
+# --------------------------------------------------------------------------- real client
+
+
+def _pod_ref(pod: Any) -> PodRef:
+    status = pod.status
+    ready = any(c.type == "Ready" and c.status == "True" for c in (status.conditions or []))
+    reason = status.reason
+    for cs in status.container_statuses or []:
+        if cs.state and cs.state.waiting and cs.state.waiting.reason:
+            reason = cs.state.waiting.reason
+        elif cs.state and cs.state.terminated:
+            reason = cs.state.terminated.reason or "Terminated"
+    return PodRef(
+        name=pod.metadata.name,
+        uid=pod.metadata.uid,
+        node=pod.spec.node_name,
+        phase=status.phase or "Unknown",
+        ready=ready,
+        labels=dict(pod.metadata.labels or {}),
+        deleting=pod.metadata.deletion_timestamp is not None,
+        reason=reason,
+    )
+
+
+class RealKube:
+    """Kubernetes API client scoped to the sandbox namespace of the project context."""
+
+    def __init__(self, settings: Settings, *, in_cluster: bool = False,
+                 request_timeout: float = 10.0) -> None:
+        from kubernetes import client, config
+
+        if in_cluster:
+            config.load_incluster_config()
+            api_client = client.ApiClient()
+        else:
+            api_client = config.new_client_from_config(context=settings.kube_context)
+        self.api = client.CoreV1Api(api_client)
+        self.namespace = settings.sandbox_namespace
+        self.timeout = request_timeout
+        self._client = client
+
+    def _is_404(self, exc: Exception) -> bool:
+        return getattr(exc, "status", None) == 404
+
+    def create_pod(self, manifest: dict[str, Any]) -> PodRef:
+        from kubernetes.client.exceptions import ApiException
+
+        try:
+            pod = self.api.create_namespaced_pod(self.namespace, manifest,
+                                                 _request_timeout=self.timeout)
+        except ApiException as exc:
+            if exc.status == 409:
+                raise PodAlreadyExists(manifest["metadata"]["name"]) from exc
+            if exc.status and 400 <= exc.status < 500 and exc.status not in (408, 429):
+                raise PodFailed(f"create rejected: {exc.status} {exc.reason}") from exc
+            raise KubeUnavailable(str(exc)) from exc
+        except Exception as exc:  # urllib3 timeouts, connection errors: outcome unknown
+            raise KubeUnavailable(str(exc)) from exc
+        return _pod_ref(pod)
+
+    def get_pod(self, name: str) -> PodRef | None:
+        from kubernetes.client.exceptions import ApiException
+
+        try:
+            pod = self.api.read_namespaced_pod(name, self.namespace,
+                                               _request_timeout=self.timeout)
+        except ApiException as exc:
+            if exc.status == 404:
+                return None
+            raise KubeUnavailable(str(exc)) from exc
+        except Exception as exc:
+            raise KubeUnavailable(str(exc)) from exc
+        return _pod_ref(pod)
+
+    def delete_pod(self, name: str, uid: str | None) -> None:
+        from kubernetes.client.exceptions import ApiException
+
+        body = self._client.V1DeleteOptions(
+            grace_period_seconds=5,
+            preconditions=self._client.V1Preconditions(uid=uid) if uid else None,
+        )
+        try:
+            self.api.delete_namespaced_pod(name, self.namespace, body=body,
+                                           _request_timeout=self.timeout)
+        except ApiException as exc:
+            if exc.status == 404:
+                return
+            if exc.status == 409 and uid:  # UID precondition failed: a different Pod
+                return
+            raise KubeUnavailable(str(exc)) from exc
+        except Exception as exc:
+            raise KubeUnavailable(str(exc)) from exc
+
+    def list_managed_pods(self) -> list[PodRef]:
+        try:
+            pods = self.api.list_namespaced_pod(
+                self.namespace,
+                label_selector=f"app.kubernetes.io/managed-by={MANAGED_BY}",
+                _request_timeout=self.timeout,
+            )
+        except Exception as exc:
+            raise KubeUnavailable(str(exc)) from exc
+        return [_pod_ref(p) for p in pods.items]
+
+
+# --------------------------------------------------------------------------- fake client
+
+
+class FakeKube:
+    """In-memory Kubernetes stand-in for deterministic controller tests."""
+
+    def __init__(self, nodes: tuple[str, ...] = ("kubeagent-worker", "kubeagent-worker2"),
+                 ready_delay: float = 0.0) -> None:
+        self.pods: dict[str, PodRef] = {}
+        self.created: list[str] = []
+        self.deleted: list[str] = []
+        self.nodes = nodes
+        self.ready_delay = ready_delay
+        self.fail_create: list[Exception] = []  # popped per create call
+        self.unavailable = False
+        self.stuck_deletes: set[str] = set()  # names whose deletion never completes
+        self._lock = threading.Lock()
+        self._created_at: dict[str, float] = {}
+
+    def create_pod(self, manifest: dict[str, Any]) -> PodRef:
+        name = manifest["metadata"]["name"]
+        with self._lock:
+            if self.fail_create:
+                exc = self.fail_create.pop(0)
+                if isinstance(exc, KubeUnavailable) and getattr(exc, "created", False):
+                    self._add(name, manifest)  # response lost but Pod was created
+                raise exc
+            if name in self.pods:
+                raise PodAlreadyExists(name)
+            return self._add(name, manifest)
+
+    def _add(self, name: str, manifest: dict[str, Any]) -> PodRef:
+        node = self.nodes[len(self.created) % len(self.nodes)]
+        ref = PodRef(name, str(uuid.uuid4()), node, "Pending", False,
+                     dict(manifest["metadata"]["labels"]))
+        self.pods[name] = ref
+        self.created.append(name)
+        self._created_at[name] = time.monotonic()
+        return ref
+
+    def get_pod(self, name: str) -> PodRef | None:
+        with self._lock:
+            if self.unavailable:
+                raise KubeUnavailable("fake API unavailable")
+            pod = self.pods.get(name)
+            if pod is None:
+                return None
+            if (not pod.ready and not pod.deleting and pod.phase == "Pending"
+                    and time.monotonic() - self._created_at[name] >= self.ready_delay):
+                pod = PodRef(pod.name, pod.uid, pod.node, "Running", True, pod.labels)
+                self.pods[name] = pod
+            return pod
+
+    def delete_pod(self, name: str, uid: str | None) -> None:
+        with self._lock:
+            if self.unavailable:
+                raise KubeUnavailable("fake API unavailable")
+            pod = self.pods.get(name)
+            if pod is None or (uid and pod.uid != uid):
+                return
+            self.deleted.append(name)
+            if name in self.stuck_deletes:
+                self.pods[name] = PodRef(pod.name, pod.uid, pod.node, pod.phase, False,
+                                         pod.labels, deleting=True)
+                return
+            del self.pods[name]
+
+    def list_managed_pods(self) -> list[PodRef]:
+        with self._lock:
+            if self.unavailable:
+                raise KubeUnavailable("fake API unavailable")
+            return list(self.pods.values())
+
+    # test helpers
+    def kill(self, name: str) -> None:
+        with self._lock:
+            self.pods.pop(name, None)

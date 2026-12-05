@@ -5,15 +5,15 @@
 ## Current state
 
 - Demo target: 2026-12-10（Asia/Taipei，確切時段未確認）；建議 12/09 feature freeze。
-- Core status: IN PROGRESS（P0、P1 VERIFIED）；priority enhancement: DEFERRED until core ready.
+- Core status: IN PROGRESS（P0、P1、P2 VERIFIED）；priority enhancement: DEFERRED until core ready.
 - Checkpoint backend: 尚未選定（優先 exact-ID PostgresSaver，60 分鐘 PoC 失敗採核准 JSONB）。
-- Current milestone: **P2 — IN PROGRESS**
+- Current milestone: **P3 — IN PROGRESS**
 - Actual Git branch / last commit: `main`；以 `git log -1` 取得
 - Environment: 整合主機 `kk-linux`（Ubuntu 24.04.3, kernel 7.0.0-44-generic, x86_64, 20 CPU, 31 GiB RAM, ~196 GiB free）；user `kk` 屬 `docker` group，無 passwordless sudo
 - Docker / kind / gVisor: Docker 28.5.1；kind v0.33.0 cluster `kubeagent`（node `kindest/node:v1.37.0@sha256:a1ed56cf…`, containerd 2.3.4, kindnetd v20260820）；gVisor `release-20261130.0` bundle（sha512 `8550a08e…4aaf`）以 extraMounts 掛載於兩 worker，RuntimeClass `gvisor`→handler `runsc` 實測可用
 - LLM provider / credential: 未確認（P3 live demo 需要；不寫入秘密值）
 - Blocking issue: 無。inotify 已由使用者調整為 512 / 524288（2026-12-06 驗證）
-- Next action: P2 Actor runtime（schema、FIFO scheduler、worker manager）。
+- Next action: P3 coding agent + sandbox tools（deterministic trace 先行）。
 
 ## Milestone tracker
 
@@ -21,7 +21,7 @@
 |---|---|---|---|
 | P0 Scaffold/preflight | VERIFIED | `uv sync` OK; `uv run pytest -q` 33 passed; `ruff check` clean; `make preflight` exit 0 on kk-linux (WARN INOTIFY_LOW) | docs: `add: project design and agent instructions`; scaffold: `add: project scaffold and development docs` |
 | P1 Environment | VERIFIED | `uv run pytest tests/integration` 10 passed（3 Ready nodes、gVisor on both workers + runc baseline、hardening、PG/RustFS persistence、kindnet NetworkPolicy deny + positive controls、binary tar cross-node round trip） | `feat: set up local cluster and sandbox runtime` |
-| P2 Actor runtime | NOT STARTED | — | — |
+| P2 Actor runtime | VERIFIED | `tests/runtime` 19 passed（FakeKube + 真實 PG）；`tests/integration/test_p2_runtime.py` 真實 kind 3 actors/2 slots 通過；全套 87 passed | `feat: implement actor lifecycle and worker allocation` |
 | P3 Coding agent/tools | NOT STARTED | — | — |
 | P4a Checkpoint consistency | NOT STARTED | — | — |
 | P4b Suspend/resume | NOT STARTED | — | — |
@@ -82,6 +82,18 @@ Valid status: NOT STARTED / IN PROGRESS / BLOCKED / VERIFIED / DEFERRED. VERIFIE
   - `kind create` 將 current-context 設為 `kind-kubeagent`（原本未設定 current-context）；專案所有指令仍明確帶 `--context`。
 - Design decisions: 開發期間 trusted app 由 host 執行，經 loopback NodePort（127.0.0.1:15432 PG、127.0.0.1:19000 S3）存取 storage；credentials 本地生成於 `.local/secrets/`（git-ignored）。In-cluster app 部署留到 P6a/P7。
 - Next exact step: P2 schema + scheduler。
+
+### 2026-12-06 — Phase P2 — Claude Code
+
+- Goal: Actor lifecycle、FIFO allocation、clean Pod worker manager（不依賴 LLM）。
+- Changes / files: `src/kubeagent/db/{schema.sql,database.py}`（schema v1：users/actors/tasks/worker_slots/allocation_queue/recovery_points/events；partial unique index 保證每 Actor 1 個 active task、1 筆 active allocation；slot `actor_id` UNIQUE；FREE/RESERVED/ASSIGNED CHECK）、`src/kubeagent/actor/models.py`（狀態與合法 transition）、`src/kubeagent/runtime/{pods,runner,controller}.py`、`tests/conftest.py`（每測試獨立暫時 database）、`tests/runtime/*`、`tests/integration/test_p2_runtime.py`。
+- 設計重點：DB transaction 原子 reserve（queue row → actor NOWAIT → FREE slot SKIP LOCKED；單一 scheduler thread，嚴格 FIFO by `enqueued_at, queue_id`），K8s 呼叫在 transaction 外，完成後以 epoch/assignment 驗證再套用；deterministic Pod name `ka-<actor>-e<epoch>`；create 結果不明時以名稱查詢、查不到才判定失敗、查詢也失敗則 QUARANTINED hold；Pod 刪除需確認 404/UID 不同才 FREE，否則 QUARANTINED 並由 quarantine tick 重查；`on_sandbox_lost` 先 bump epoch（fencing）再處理 slot；recovery 上限 1 initial + 2 retries；最小 startup reconcile（刪除殘留 Pod、actor 以 RECOVERY 重排或 SUSPENDED、未知 Pod 無法確認刪除時 quarantine 一個 FREE slot）。
+- Verification commands and actual results:
+  - `uv run pytest tests/runtime -q` → `19 passed`：3/2（2 RUNNING、1 QUEUED、無 Pod）、IDLE 保留 worker、suspend 後 FIFO 下一位拿到新 Pod、單 slot FIFO 順序、IDLE 直接執行不重新 enqueue、busy 拒絕、DB constraints、5/3 容量上限、create failure 重試、嘗試耗盡 FAILED、lost create response 不重複建 Pod、unknown outcome hold slot、stale result fencing、recovery retry limit、unconfirmed delete quarantine、CHECKPOINTING 期間新請求不遺失、Actor identity 與 Pod UID 無關、startup reconcile fail closed。
+  - `uv run pytest tests/integration/test_p2_runtime.py -s` → passed：真實 gVisor Pods，2 RUNNING + 1 QUEUED，namespace 內 managed Pod 數最高 2；actor1 釋放後 actor3 取得不同 UID 新 Pod；FixtureRunner 回傳 hostname == Pod name（任務在自己的 sandbox 執行），3 個任務 SUCCEEDED，總時間 19.1s。
+  - 全套 `uv run pytest -q` → `87 passed in 78s`；`ruff check` clean。
+- Blockers, limitations: 並行 scheduler、多副本、完整 restart reconcile 依計畫延後；Idle 60s 自動 suspend 在 P4b。P2 的 `suspend_actor` 尚未做 checkpoint（`NoopLifecycle`），P4a 接入。
+- Next exact step: P3 tools + agent（deterministic trace）。
 
 ## Session log template (append actual entries)
 
