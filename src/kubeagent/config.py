@@ -95,6 +95,15 @@ class Settings(BaseSettings):
     s3_secret_key: SecretStr | None = None
     s3_bucket: str = "kubeagent-workspaces"
 
+    # --- Agent / LLM (trusted service only; never passed to the sandbox) ---
+    llm_provider: Literal["scripted", "anthropic"] = "scripted"
+    llm_model: str = "claude-opus-5-5"
+    llm_api_key: SecretStr | None = None
+    llm_max_tokens: int = Field(default=16000, ge=256, le=128000)
+    llm_timeout_seconds: float = Field(default=300.0, gt=0, le=1800)
+    llm_trace: str = "demo-bugfix"  # scripted provider: deterministic trace name
+    seed_project: str = "examples/demo-python-project"
+
     @field_validator("max_concurrent_tasks_per_actor")
     @classmethod
     def _single_task_per_actor(cls, value: int) -> int:

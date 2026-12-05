@@ -5,15 +5,15 @@
 ## Current state
 
 - Demo target: 2026-12-10（Asia/Taipei，確切時段未確認）；建議 12/09 feature freeze。
-- Core status: IN PROGRESS（P0、P1、P2 VERIFIED）；priority enhancement: DEFERRED until core ready.
+- Core status: IN PROGRESS（P0–P3 VERIFIED；P3 live LLM BLOCKED）；priority enhancement: DEFERRED until core ready.
 - Checkpoint backend: 尚未選定（優先 exact-ID PostgresSaver，60 分鐘 PoC 失敗採核准 JSONB）。
-- Current milestone: **P3 — IN PROGRESS**
+- Current milestone: **P4a — IN PROGRESS**
 - Actual Git branch / last commit: `main`；以 `git log -1` 取得
 - Environment: 整合主機 `kk-linux`（Ubuntu 24.04.3, kernel 7.0.0-44-generic, x86_64, 20 CPU, 31 GiB RAM, ~196 GiB free）；user `kk` 屬 `docker` group，無 passwordless sudo
 - Docker / kind / gVisor: Docker 28.5.1；kind v0.33.0 cluster `kubeagent`（node `kindest/node:v1.37.0@sha256:a1ed56cf…`, containerd 2.3.4, kindnetd v20260820）；gVisor `release-20261130.0` bundle（sha512 `8550a08e…4aaf`）以 extraMounts 掛載於兩 worker，RuntimeClass `gvisor`→handler `runsc` 實測可用
-- LLM provider / credential: 未確認（P3 live demo 需要；不寫入秘密值）
+- LLM provider / credential: adapter `anthropic`（langchain-anthropic, default model `claude-opus-5-5`）已實作；主機上無 ANTHROPIC_API_KEY / `ant` 登入 → live LLM demo BLOCKED（需使用者提供 credential）。本機 Ollama 只有 `llama3.2:1b`（CPU），不適合作為 tool-calling demo。
 - Blocking issue: 無。inotify 已由使用者調整為 512 / 524288（2026-12-06 驗證）
-- Next action: P3 coding agent + sandbox tools（deterministic trace 先行）。
+- Next action: P4a checkpoint（先做 60 分鐘 exact-ID PostgresSaver PoC）。
 
 ## Milestone tracker
 
@@ -22,7 +22,7 @@
 | P0 Scaffold/preflight | VERIFIED | `uv sync` OK; `uv run pytest -q` 33 passed; `ruff check` clean; `make preflight` exit 0 on kk-linux (WARN INOTIFY_LOW) | docs: `add: project design and agent instructions`; scaffold: `add: project scaffold and development docs` |
 | P1 Environment | VERIFIED | `uv run pytest tests/integration` 10 passed（3 Ready nodes、gVisor on both workers + runc baseline、hardening、PG/RustFS persistence、kindnet NetworkPolicy deny + positive controls、binary tar cross-node round trip） | `feat: set up local cluster and sandbox runtime` |
 | P2 Actor runtime | VERIFIED | `tests/runtime` 19 passed（FakeKube + 真實 PG）；`tests/integration/test_p2_runtime.py` 真實 kind 3 actors/2 slots 通過；全套 87 passed | `feat: implement actor lifecycle and worker allocation` |
-| P3 Coding agent/tools | NOT STARTED | — | — |
+| P3 Coding agent/tools | VERIFIED (deterministic) / live LLM BLOCKED | `tests/integration/test_p3_agent.py` 3 passed（scripted bugfix trace 實際在 gVisor sandbox 執行 pytest 由 2 failed→4 passed；security probe trace）；unit policy/tools 全過；全套 156 passed | `feat: integrate coding agent and sandbox tools` |
 | P4a Checkpoint consistency | NOT STARTED | — | — |
 | P4b Suspend/resume | NOT STARTED | — | — |
 | P5a Pod Recovery (core) | NOT STARTED | — | — |
@@ -94,6 +94,18 @@ Valid status: NOT STARTED / IN PROGRESS / BLOCKED / VERIFIED / DEFERRED. VERIFIE
   - 全套 `uv run pytest -q` → `87 passed in 78s`；`ruff check` clean。
 - Blockers, limitations: 並行 scheduler、多副本、完整 restart reconcile 依計畫延後；Idle 60s 自動 suspend 在 P4b。P2 的 `suspend_actor` 尚未做 checkpoint（`NoopLifecycle`），P4a 接入。
 - Next exact step: P3 tools + agent（deterministic trace）。
+
+### 2026-12-06 — Phase P3 — Claude Code
+
+- Goal: LangChain + LangGraph coding agent，透過既有 runtime 在自己的 sandbox 執行受限工具。
+- Changes / files: `src/kubeagent/agent/{policy,tools,graph,models,runner}.py`、`examples/demo-python-project/`（`calc.mean` off-by-one bug）、config 新增 LLM 欄位、`tests/unit/{test_policy,test_tools,test_models}.py`、`tests/integration/test_p3_agent.py`。
+- 設計：LangGraph `agent → tools → agent` serial graph，`interrupt_after=["tools"]` 讓每個已執行工具成為 recovery boundary（P4a 接 commit）；一次只執行一個 tool call（多個時其餘回 "Not executed"）；step budget = `agent_max_steps`。工具皆為固定 argv：sandbox 端 helper script 為程式常數，agent 輸入只經 argv / stdin（不插入程式碼或 shell）；sandbox 端再做 realpath 檢查防 symlink escape。`run_command` 為 argv allowlist（python3 限 script/-c/-m pytest 等、pytest、read-only git、ls/cat/grep/find(無 -exec/-delete)/mkdir/cp/mv、rm 只能刪 workspace 內明確路徑）；`rm -rf /`、sh/bash、sudo、pip、curl、kubectl、docker、mount 等皆 POLICY_DENIED 且不 exec。TIMEOUT 時 reaper 殺除 PID 1 以外所有程序並確認；無法確認 → `SandboxLost`（回收 Pod、從 RP 恢復）。Tool 事件（TOOL_CALL）由 runtime 結果產生：status、executed、exit_code、duration、stdout/stderr（截斷、redact）。Scripted model 依對話內容決定下一步（恢復後可重播）。Seed workspace 由可信端 canonical archive 還原至空的 `/workspace`。
+- Verification commands and actual results:
+  - `uv run pytest tests/unit -q` → 123 passed（policy 31 deny / 13 allow cases、tools 不 exec 被拒指令、timeout reaper、adapter 建構）。
+  - `uv run pytest tests/integration/test_p3_agent.py` → 3 passed：(1) bugfix trace：list_files SUCCESS → run_tests EXECUTION_ERROR（exit 1，"2 failed"）→ read_file → write_file → run_tests SUCCESS（exit 0，"4 passed"）；trusted verifier 以 sandbox 內 sha256sum 確認 calc.py = 修正版。(2) security probe：`rm -rf /` POLICY_DENIED、executed=false、exit_code null；寫入 `/usr/lib` 實際執行 exit 1（唯讀/權限錯誤）；env 無 KUBEAGENT/API_KEY/DATABASE/S3 等；mkdir/write/`rm -rf scratch` 合法成功且 calc.py 保留。(3) 兩 Actor 各自 Pod/workspace，內容不同。
+  - 全套 `uv run pytest -q` → 156 passed（unit+runtime+integration）。
+- Blockers: live LLM credential 未提供 → 真實 LLM E2E 未執行（不得宣稱）。`ScriptedChatModel` 僅供開發/量測，不等同真實 Agent demo。
+- Next exact step: P4a exact checkpoint PoC。
 
 ## Session log template (append actual entries)
 
