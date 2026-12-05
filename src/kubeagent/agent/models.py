@@ -122,15 +122,25 @@ def long_run_trace(seconds: int = 90) -> list[dict[str, Any]]:
     ]
 
 
+def _slow_step(seconds: int, call_id: str) -> dict[str, Any]:
+    code = (f"import time, calc; time.sleep({seconds}); "
+            "print('benchmark', calc.mean([1, 2, 3]))")
+    return {"content": "Run a slower benchmark of the fixed module.",
+            "tool_calls": [{"name": "run_command",
+                            "args": {"argv": ["python3", "-c", code]}, "id": call_id}]}
+
+
 def slow_bugfix_trace(seconds: int = 20) -> list[dict[str, Any]]:
     """Bugfix trace with a slow step after the fix (fault-injection / recovery demo)."""
     turns = demo_bugfix_trace()
-    code = (f"import time, calc; time.sleep({seconds}); "
-            "print('benchmark', calc.mean([1, 2, 3]))")
-    slow = {"content": "Run a slower benchmark of the fixed module.",
-            "tool_calls": [{"name": "run_command",
-                            "args": {"argv": ["python3", "-c", code]}, "id": "call_slow"}]}
-    return [*turns[:4], slow, *turns[4:]]
+    return [*turns[:4], _slow_step(seconds, "call_slow"), *turns[4:]]
+
+
+def two_phase_trace(seconds: int = 15) -> list[dict[str, Any]]:
+    """Bugfix with two slow steps: a fault in the second shows the saved committed work."""
+    turns = demo_bugfix_trace()
+    return [*turns[:4], _slow_step(seconds, "call_slow"), _slow_step(seconds, "call_slow2"),
+            *turns[4:]]
 
 
 NET_PROBE = (
@@ -200,6 +210,7 @@ def security_suite_trace(**targets: str) -> list[dict[str, Any]]:
 TRACES: dict[str, Callable[..., list[dict[str, Any]]]] = {
     "security-suite": security_suite_trace,
     "slow-bugfix": slow_bugfix_trace,
+    "two-phase": two_phase_trace,
     "demo-bugfix": demo_bugfix_trace,
     "security-probe": security_probe_trace,
     "run-tests": run_tests_trace,

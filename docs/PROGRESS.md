@@ -5,15 +5,15 @@
 ## Current state
 
 - Demo target: 2026-12-10（Asia/Taipei，確切時段未確認）；建議 12/09 feature freeze。
-- Core status: IN PROGRESS（P0–P6b VERIFIED；P3 live LLM BLOCKED）；priority enhancement: DEFERRED until core ready.
+- Core status: **CORE MVP VERIFIED with deterministic scripted agent（P0–P7）**；live LLM demo BLOCKED（無 credential）；P5b priority enhancement 待做。；priority enhancement: DEFERRED until core ready.
 - Checkpoint backend: 尚未選定（優先 exact-ID PostgresSaver，60 分鐘 PoC 失敗採核准 JSONB）。
-- Current milestone: **P7 — IN PROGRESS**
+- Current milestone: **P5b — priority enhancement（core 已完成）**
 - Actual Git branch / last commit: `main`；以 `git log -1` 取得
 - Environment: 整合主機 `kk-linux`（Ubuntu 24.04.3, kernel 7.0.0-44-generic, x86_64, 20 CPU, 31 GiB RAM, ~196 GiB free）；user `kk` 屬 `docker` group，無 passwordless sudo
 - Docker / kind / gVisor: Docker 28.5.1；kind v0.33.0 cluster `kubeagent`（node `kindest/node:v1.37.0@sha256:a1ed56cf…`, containerd 2.3.4, kindnetd v20260820）；gVisor `release-20261130.0` bundle（sha512 `8550a08e…4aaf`）以 extraMounts 掛載於兩 worker，RuntimeClass `gvisor`→handler `runsc` 實測可用
 - LLM provider / credential: adapter `anthropic`（langchain-anthropic, default model `claude-opus-5-5`）已實作；主機上無 ANTHROPIC_API_KEY / `ant` 登入 → live LLM demo BLOCKED（需使用者提供 credential）。本機 Ollama 只有 `llama3.2:1b`（CPU），不適合作為 tool-calling demo。
 - Blocking issue: 無。inotify 已由使用者調整為 512 / 524288（2026-12-06 驗證）
-- Next action: P7 最小實驗、Demo guide、README。
+- Next action: P5b Node pause（docker pause/unpause 專案 worker）+ Lease/active probe；live LLM demo 需使用者提供 credential。
 
 ## Milestone tracker
 
@@ -29,7 +29,7 @@
 | P5b Node pause/fast detection (priority enhancement) | DEFERRED | Core ready 後優先 | — |
 | P6a UI | VERIFIED（scripted LLM） | `tests/api/test_api.py` 6 passed；真 app（`make serve`）HTTP E2E：3 users/2 slots 第三位 QUEUED pos 1、API 狀態 = DB = K8s Pod；409 busy；跨使用者 404；Gradio callbacks（gradio_client）login/submit/refresh 顯示真實 tool log；全套 187 passed | `feat: add single-page coding agent interface` |
 | P6b Security | VERIFIED（OOM 矩陣 DEFERRED） | `tests/integration/test_p6b_security.py` 1 passed（agent 工具路徑 + trusted verifier + positive control）；全套 188 passed | `feat: verify sandbox isolation and command policies` |
-| P7 Evaluation | NOT STARTED | — | — |
+| P7 Evaluation | VERIFIED（核心實驗；5/3、50 MiB、Node 矩陣 DEFERRED） | `experiments/*.py` 4 組實測 + `experiments/results/SUMMARY.md`；乾淨重建 cluster 後全套 188 passed + app 3/2 demo E2E | `add: evaluation benchmarks and demo guide` |
 | P8 Optional | DEFERRED | — | — |
 
 Valid status: NOT STARTED / IN PROGRESS / BLOCKED / VERIFIED / DEFERRED. VERIFIED requires actual core acceptance results (enhancements tracked separately); missing environment or live LLM evidence must be qualified. Commit hash can be filled at the next session or obtained directly from Git log (a commit cannot contain its own final hash). Do not create an extra commit solely to record the current commit hash.
@@ -180,6 +180,20 @@ Valid status: NOT STARTED / IN PROGRESS / BLOCKED / VERIFIED / DEFERRED. VERIFIE
 
 - Deferred: OOM / 完整資源壓力矩陣（limits 已設定並驗證存在，依 PLAN 可延後）。
 - Next exact step: P7。
+
+### 2026-12-06 — Phase P7 — Claude Code
+
+- Goal: 核心實驗、Demo guide、README、可重現流程。
+- Changes: `experiments/harness.py`（每次實驗用臨時 PG database + RustFS bucket，真 controller/gVisor/scripted agent，結束後清理）、`experiments/{resource_efficiency,suspend_resume,fault_recovery,sandbox_overhead,report}.py`、`experiments/results/*.json`（原始結果）+ 4 張 PNG + `SUMMARY.md`、`docs/DEMO.md`（五個 demo 的操作、畫面重點與對應自動化證據）、README（功能、demo 啟動、API、實驗、測試版本、安全假設、已知限制、清理）、新增 `two-phase` trace、dependency group `experiments`（matplotlib）。
+- 實測結果（2026-12-06，詳見 `experiments/results/SUMMARY.md`；計時來源為 PostgreSQL `clock_timestamp()` 事件或同程序 `perf_counter`；per-Pod CPU/RAM = NA，無 metrics-server）：
+  - Resource efficiency（3 actors、同一 200 s workload、K8s API 每秒取樣）：always-on 3 slots → 591 pod-seconds、max 3 Pods；dynamic 2 slots + 60 s idle → **268 pod-seconds（−55%）**、max 2 Pods；5/5 tasks 成功；代價為第三位最長排隊 64.0 s。
+  - Suspend/resume（各 3 次 median）：1 MiB warm 開始 0.008 s vs suspended 1.13 s（Pod ready 0.79、restore 0.32）；10 MiB 0.008 s vs 1.91 s（restore 1.09）；commit 0.37 / 0.80 s；suspend 0.82 s；hash、對話、測試結果一致，每次 resume 皆新 Pod。
+  - Fault recovery（各 3 次）：A（故障發生在第一個昂貴步驟，尚未提交昂貴工作）restart 28.8 s vs recovery 29.7 s，重複工具 4 vs 0；B（昂貴步驟已提交後故障）restart **53.8 s vs recovery 40.9 s**，重複工具 5 vs 0；偵測 0.07–0.09 s（watch）、新 worker 1.9–2.5 s。誠實結論：時間優勢取決於故障前已提交的工作量；重複執行工具次數一律為 0。
+  - runc vs gVisor（各 3 Pods median）：ready 0.66 vs 0.77 s、exec no-op 0.133 vs 0.132 s、CPU 0.32 vs 0.33 s、file I/O 0.15 vs 0.16 s、pytest 0.28 vs 0.35 s（皆含 ~0.13 s kubectl exec 往返）。
+  - Security：P6b suite（見上方表格）。
+- E2E regression from clean cluster: `make cluster-down && make cluster-up sandbox-image storage netpol`（約 1 分鐘，storage host-backed 資料保留）→ `uv run pytest -q` → **188 passed**（338 s）→ `make serve` + HTTP E2E：3 users/2 slots 第三位 QUEUED、2 個 gVisor Pod、409、跨使用者 404、policy deny vs 實際執行錯誤、user2 idle 60 s 後 user3 自動執行成功（40 s）；app 停止前 idle monitor 已回收所有 sandbox，namespace 無殘留 Pod。
+- 未完成 / 風險：live LLM demo（需 API credential）；P5b Node pause + Lease/active probe；5/3、50 MiB、重複矩陣、OOM 矩陣；app 未部署進 cluster（host trusted process）；SIGINT 送到整個 process group 時 uvicorn 關閉會出現 CancelledError traceback（狀態皆 durable，下次啟動 reconcile）。
+- Next exact step: P5b。
 
 ## Session log template (append actual entries)
 

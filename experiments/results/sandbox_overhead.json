@@ -1,0 +1,202 @@
+{
+ "experiment": "sandbox_overhead",
+ "recorded_at_utc": "20261205T232004Z",
+ "environment": {
+  "host_os": "Linux-7.0.0-44-generic-x86_64-with-glibc2.39",
+  "python": "3.12.3",
+  "cpu_count": 20,
+  "kind": "kind v0.33.0 go1.26.7 linux/amd64",
+  "kubectl_server": "{\n  \"clientVersion\": {\n    \"major\": \"1\",\n    \"minor\": \"37\",\n    \"gitVersion\": \"v1.37.2\",\n    \"gitCommit\": \"c50e5395f1ae2d4a2c05f28fdcc38c0916cc1a32\",\n    \"gitTreeState\": \"clean\",\n    \"buildDate\": \"2026-10-27T12:04:48Z\",\n    \"goVersion\": \"go1.26.10\",\n    \"compiler\": \"gc\",\n    \"platform\": \"linux/amd64\"\n  },\n  \"kustomizeVersion\": \"v5.8.1\",\n  \"serverVersion\": {\n    \"major\": \"1\",\n    \"minor\": \"37\",\n    \"emulationMajor\": \"1\",\n    \"emulationMinor\": \"37\",\n    \"minCompatibilityMajor\": \"1\",\n    \"minCompatibilityMinor\": \"36\",\n    \"gitVersion\": \"v1.37.0\",\n    \"gitCommit\": \"f54c212e3a2f75d674b717a9b29052b20b60aefc\",\n    \"gitTreeState\": \"clean\",\n    \"buildDate\": \"2026-08-26T10:44:25Z\",\n    \"goVersion\": \"go1.26.6\",\n    \"compiler\": \"gc\",\n    \"platform\": \"linux/amd64\"\n  }\n}",
+  "docker": "28.5.1"
+ },
+ "results": [
+  {
+   "runtime": "runc",
+   "pods": [
+    {
+     "pod": "bench-runc-0-d672ba",
+     "node": "kubeagent-worker",
+     "ready_s": 0.7618858719943091,
+     "exec_noop_s": 0.116,
+     "cpu_s": 0.351,
+     "file_io_s": 0.166,
+     "pytest_s": 0.251
+    },
+    {
+     "pod": "bench-runc-1-6699ec",
+     "node": "kubeagent-worker2",
+     "ready_s": 0.6618692970077973,
+     "exec_noop_s": 0.133,
+     "cpu_s": 0.316,
+     "file_io_s": 0.116,
+     "pytest_s": 0.282
+    },
+    {
+     "pod": "bench-runc-2-c25f87",
+     "node": "kubeagent-worker",
+     "ready_s": 0.6512416579935234,
+     "exec_noop_s": 0.133,
+     "cpu_s": 0.317,
+     "file_io_s": 0.151,
+     "pytest_s": 0.282
+    }
+   ],
+   "summary": {
+    "ready_s": {
+     "n": 3,
+     "min": 0.651,
+     "median": 0.662,
+     "max": 0.762,
+     "mean": 0.692,
+     "values": [
+      0.762,
+      0.662,
+      0.651
+     ]
+    },
+    "exec_noop_s": {
+     "n": 3,
+     "min": 0.116,
+     "median": 0.133,
+     "max": 0.133,
+     "mean": 0.127,
+     "values": [
+      0.116,
+      0.133,
+      0.133
+     ]
+    },
+    "cpu_s": {
+     "n": 3,
+     "min": 0.316,
+     "median": 0.317,
+     "max": 0.351,
+     "mean": 0.328,
+     "values": [
+      0.351,
+      0.316,
+      0.317
+     ]
+    },
+    "file_io_s": {
+     "n": 3,
+     "min": 0.116,
+     "median": 0.151,
+     "max": 0.166,
+     "mean": 0.144,
+     "values": [
+      0.166,
+      0.116,
+      0.151
+     ]
+    },
+    "pytest_s": {
+     "n": 3,
+     "min": 0.251,
+     "median": 0.282,
+     "max": 0.282,
+     "mean": 0.272,
+     "values": [
+      0.251,
+      0.282,
+      0.282
+     ]
+    }
+   }
+  },
+  {
+   "runtime": "gvisor",
+   "pods": [
+    {
+     "pod": "bench-gvisor-0-5dc373",
+     "node": "kubeagent-worker",
+     "ready_s": 0.6532214079925325,
+     "exec_noop_s": 0.102,
+     "cpu_s": 0.332,
+     "file_io_s": 0.158,
+     "pytest_s": 0.351
+    },
+    {
+     "pod": "bench-gvisor-1-7ee3b9",
+     "node": "kubeagent-worker2",
+     "ready_s": 0.7708413460059091,
+     "exec_noop_s": 0.133,
+     "cpu_s": 0.308,
+     "file_io_s": 0.132,
+     "pytest_s": 0.332
+    },
+    {
+     "pod": "bench-gvisor-2-79a0c4",
+     "node": "kubeagent-worker",
+     "ready_s": 0.8781782879959792,
+     "exec_noop_s": 0.132,
+     "cpu_s": 0.351,
+     "file_io_s": 0.201,
+     "pytest_s": 0.351
+    }
+   ],
+   "summary": {
+    "ready_s": {
+     "n": 3,
+     "min": 0.653,
+     "median": 0.771,
+     "max": 0.878,
+     "mean": 0.767,
+     "values": [
+      0.653,
+      0.771,
+      0.878
+     ]
+    },
+    "exec_noop_s": {
+     "n": 3,
+     "min": 0.102,
+     "median": 0.132,
+     "max": 0.133,
+     "mean": 0.122,
+     "values": [
+      0.102,
+      0.133,
+      0.132
+     ]
+    },
+    "cpu_s": {
+     "n": 3,
+     "min": 0.308,
+     "median": 0.332,
+     "max": 0.351,
+     "mean": 0.33,
+     "values": [
+      0.332,
+      0.308,
+      0.351
+     ]
+    },
+    "file_io_s": {
+     "n": 3,
+     "min": 0.132,
+     "median": 0.158,
+     "max": 0.201,
+     "mean": 0.164,
+     "values": [
+      0.158,
+      0.132,
+      0.201
+     ]
+    },
+    "pytest_s": {
+     "n": 3,
+     "min": 0.332,
+     "median": 0.351,
+     "max": 0.351,
+     "mean": 0.345,
+     "values": [
+      0.351,
+      0.332,
+      0.351
+     ]
+    }
+   }
+  }
+ ]
+}

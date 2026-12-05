@@ -1,0 +1,426 @@
+{
+ "experiment": "suspend_resume",
+ "recorded_at_utc": "20261205T230706Z",
+ "environment": {
+  "host_os": "Linux-7.0.0-44-generic-x86_64-with-glibc2.39",
+  "python": "3.12.3",
+  "cpu_count": 20,
+  "kind": "kind v0.33.0 go1.26.7 linux/amd64",
+  "kubectl_server": "{\n  \"clientVersion\": {\n    \"major\": \"1\",\n    \"minor\": \"37\",\n    \"gitVersion\": \"v1.37.2\",\n    \"gitCommit\": \"c50e5395f1ae2d4a2c05f28fdcc38c0916cc1a32\",\n    \"gitTreeState\": \"clean\",\n    \"buildDate\": \"2026-10-27T12:04:48Z\",\n    \"goVersion\": \"go1.26.10\",\n    \"compiler\": \"gc\",\n    \"platform\": \"linux/amd64\"\n  },\n  \"kustomizeVersion\": \"v5.8.1\",\n  \"serverVersion\": {\n    \"major\": \"1\",\n    \"minor\": \"37\",\n    \"emulationMajor\": \"1\",\n    \"emulationMinor\": \"37\",\n    \"minCompatibilityMajor\": \"1\",\n    \"minCompatibilityMinor\": \"36\",\n    \"gitVersion\": \"v1.37.0\",\n    \"gitCommit\": \"f54c212e3a2f75d674b717a9b29052b20b60aefc\",\n    \"gitTreeState\": \"clean\",\n    \"buildDate\": \"2026-08-26T10:44:25Z\",\n    \"goVersion\": \"go1.26.6\",\n    \"compiler\": \"gc\",\n    \"platform\": \"linux/amd64\"\n  }\n}",
+  "docker": "28.5.1"
+ },
+ "results": [
+  {
+   "workspace_mib": 1,
+   "reps": 3,
+   "warm": [
+    {
+     "status": "SUCCEEDED",
+     "start_latency_s": 0.009066,
+     "end_to_end_s": 1.075441,
+     "commit_total_s": 0.236,
+     "snapshot_s": 0.234,
+     "upload_s": 0.001,
+     "archive_bytes": 1049859,
+     "hash_ok": true,
+     "conversation_ok": true,
+     "last_test_status": "EXECUTION_ERROR",
+     "pod_uid": "81ed1207-c3b8-4d3c-a6f4-0c078c78496d"
+    },
+    {
+     "status": "SUCCEEDED",
+     "start_latency_s": 0.008049,
+     "end_to_end_s": 1.170399,
+     "commit_total_s": 0.334,
+     "snapshot_s": 0.332,
+     "upload_s": 0.001,
+     "archive_bytes": 1049859,
+     "hash_ok": true,
+     "conversation_ok": true,
+     "last_test_status": "EXECUTION_ERROR",
+     "pod_uid": "81ed1207-c3b8-4d3c-a6f4-0c078c78496d"
+    },
+    {
+     "status": "SUCCEEDED",
+     "start_latency_s": 0.003213,
+     "end_to_end_s": 1.102252,
+     "commit_total_s": 0.365,
+     "snapshot_s": 0.362,
+     "upload_s": 0.001,
+     "archive_bytes": 1049859,
+     "hash_ok": true,
+     "conversation_ok": true,
+     "last_test_status": "EXECUTION_ERROR",
+     "pod_uid": "81ed1207-c3b8-4d3c-a6f4-0c078c78496d"
+    }
+   ],
+   "suspended": [
+    {
+     "status": "SUCCEEDED",
+     "start_latency_s": 1.307819,
+     "end_to_end_s": 2.520368,
+     "commit_total_s": 0.377,
+     "snapshot_s": 0.375,
+     "upload_s": 0.001,
+     "archive_bytes": 1049859,
+     "hash_ok": true,
+     "conversation_ok": true,
+     "last_test_status": "EXECUTION_ERROR",
+     "pod_uid": "0700a223-5435-41b9-a377-550c0bab2f2b",
+     "suspend_s": 0.817,
+     "pod_ready_s": 0.792,
+     "restore_s": 0.491,
+     "allocation_total_s": 1.291,
+     "new_pod": true
+    },
+    {
+     "status": "SUCCEEDED",
+     "start_latency_s": 1.130358,
+     "end_to_end_s": 2.302899,
+     "commit_total_s": 0.389,
+     "snapshot_s": 0.386,
+     "upload_s": 0.002,
+     "archive_bytes": 1049859,
+     "hash_ok": true,
+     "conversation_ok": true,
+     "last_test_status": "EXECUTION_ERROR",
+     "pod_uid": "3d3e6553-3fe8-42ce-9500-b9f982b62b7a",
+     "suspend_s": 0.805,
+     "pod_ready_s": 0.788,
+     "restore_s": 0.318,
+     "allocation_total_s": 1.116,
+     "new_pod": true
+    },
+    {
+     "status": "SUCCEEDED",
+     "start_latency_s": 1.102176,
+     "end_to_end_s": 2.21479,
+     "commit_total_s": 0.387,
+     "snapshot_s": 0.385,
+     "upload_s": 0.001,
+     "archive_bytes": 1049859,
+     "hash_ok": true,
+     "conversation_ok": true,
+     "last_test_status": "EXECUTION_ERROR",
+     "pod_uid": "1e4c37af-1934-49fb-ada1-60f7f4be8ae0",
+     "suspend_s": 1.323,
+     "pod_ready_s": 0.793,
+     "restore_s": 0.291,
+     "allocation_total_s": 1.09,
+     "new_pod": true
+    }
+   ],
+   "summary": {
+    "warm_start_latency_s": {
+     "n": 3,
+     "min": 0.003,
+     "median": 0.008,
+     "max": 0.009,
+     "mean": 0.007,
+     "values": [
+      0.009,
+      0.008,
+      0.003
+     ]
+    },
+    "suspended_start_latency_s": {
+     "n": 3,
+     "min": 1.102,
+     "median": 1.13,
+     "max": 1.308,
+     "mean": 1.18,
+     "values": [
+      1.308,
+      1.13,
+      1.102
+     ]
+    },
+    "warm_end_to_end_s": {
+     "n": 3,
+     "min": 1.075,
+     "median": 1.102,
+     "max": 1.17,
+     "mean": 1.116,
+     "values": [
+      1.075,
+      1.17,
+      1.102
+     ]
+    },
+    "suspended_end_to_end_s": {
+     "n": 3,
+     "min": 2.215,
+     "median": 2.303,
+     "max": 2.52,
+     "mean": 2.346,
+     "values": [
+      2.52,
+      2.303,
+      2.215
+     ]
+    },
+    "checkpoint_commit_s": {
+     "n": 6,
+     "min": 0.236,
+     "median": 0.371,
+     "max": 0.389,
+     "mean": 0.348,
+     "values": [
+      0.236,
+      0.334,
+      0.365,
+      0.377,
+      0.389,
+      0.387
+     ]
+    },
+    "suspend_s": {
+     "n": 3,
+     "min": 0.805,
+     "median": 0.817,
+     "max": 1.323,
+     "mean": 0.982,
+     "values": [
+      0.817,
+      0.805,
+      1.323
+     ]
+    },
+    "pod_ready_s": {
+     "n": 3,
+     "min": 0.788,
+     "median": 0.792,
+     "max": 0.793,
+     "mean": 0.791,
+     "values": [
+      0.792,
+      0.788,
+      0.793
+     ]
+    },
+    "restore_s": {
+     "n": 3,
+     "min": 0.291,
+     "median": 0.318,
+     "max": 0.491,
+     "mean": 0.367,
+     "values": [
+      0.491,
+      0.318,
+      0.291
+     ]
+    },
+    "all_hash_ok": true,
+    "all_conversation_ok": true,
+    "test_parity": true,
+    "all_new_pod_after_resume": true
+   }
+  },
+  {
+   "workspace_mib": 10,
+   "reps": 3,
+   "warm": [
+    {
+     "status": "SUCCEEDED",
+     "start_latency_s": 0.010677,
+     "end_to_end_s": 2.044365,
+     "commit_total_s": 0.747,
+     "snapshot_s": 0.742,
+     "upload_s": 0.002,
+     "archive_bytes": 10489994,
+     "hash_ok": true,
+     "conversation_ok": true,
+     "last_test_status": "EXECUTION_ERROR",
+     "pod_uid": "385a5bfd-e19a-4459-90f0-7c9d920f3879"
+    },
+    {
+     "status": "SUCCEEDED",
+     "start_latency_s": 0.008185,
+     "end_to_end_s": 1.991283,
+     "commit_total_s": 0.833,
+     "snapshot_s": 0.831,
+     "upload_s": 0.002,
+     "archive_bytes": 10489994,
+     "hash_ok": true,
+     "conversation_ok": true,
+     "last_test_status": "EXECUTION_ERROR",
+     "pod_uid": "385a5bfd-e19a-4459-90f0-7c9d920f3879"
+    },
+    {
+     "status": "SUCCEEDED",
+     "start_latency_s": 0.008028,
+     "end_to_end_s": 1.972071,
+     "commit_total_s": 0.813,
+     "snapshot_s": 0.811,
+     "upload_s": 0.002,
+     "archive_bytes": 10489994,
+     "hash_ok": true,
+     "conversation_ok": true,
+     "last_test_status": "EXECUTION_ERROR",
+     "pod_uid": "385a5bfd-e19a-4459-90f0-7c9d920f3879"
+    }
+   ],
+   "suspended": [
+    {
+     "status": "SUCCEEDED",
+     "start_latency_s": 1.913567,
+     "end_to_end_s": 4.028358,
+     "commit_total_s": 0.822,
+     "snapshot_s": 0.82,
+     "upload_s": 0.001,
+     "archive_bytes": 10489994,
+     "hash_ok": true,
+     "conversation_ok": true,
+     "last_test_status": "EXECUTION_ERROR",
+     "pod_uid": "431149bb-55a2-453a-864e-aca6ce7fbb72",
+     "suspend_s": 0.811,
+     "pod_ready_s": 0.794,
+     "restore_s": 1.09,
+     "allocation_total_s": 1.89,
+     "new_pod": true
+    },
+    {
+     "status": "SUCCEEDED",
+     "start_latency_s": 2.408682,
+     "end_to_end_s": 4.301136,
+     "commit_total_s": 0.656,
+     "snapshot_s": 0.653,
+     "upload_s": 0.001,
+     "archive_bytes": 10489994,
+     "hash_ok": true,
+     "conversation_ok": true,
+     "last_test_status": "EXECUTION_ERROR",
+     "pod_uid": "a848c085-c4a7-49f6-90aa-08ba1e55cff4",
+     "suspend_s": 0.545,
+     "pod_ready_s": 1.051,
+     "restore_s": 1.333,
+     "allocation_total_s": 2.395,
+     "new_pod": true
+    },
+    {
+     "status": "SUCCEEDED",
+     "start_latency_s": 1.859655,
+     "end_to_end_s": 3.725869,
+     "commit_total_s": 0.779,
+     "snapshot_s": 0.775,
+     "upload_s": 0.002,
+     "archive_bytes": 10489994,
+     "hash_ok": true,
+     "conversation_ok": true,
+     "last_test_status": "EXECUTION_ERROR",
+     "pod_uid": "52f437d8-732c-4f07-bcb0-1108d3097f0d",
+     "suspend_s": 1.315,
+     "pod_ready_s": 0.791,
+     "restore_s": 1.043,
+     "allocation_total_s": 1.842,
+     "new_pod": true
+    }
+   ],
+   "summary": {
+    "warm_start_latency_s": {
+     "n": 3,
+     "min": 0.008,
+     "median": 0.008,
+     "max": 0.011,
+     "mean": 0.009,
+     "values": [
+      0.011,
+      0.008,
+      0.008
+     ]
+    },
+    "suspended_start_latency_s": {
+     "n": 3,
+     "min": 1.86,
+     "median": 1.914,
+     "max": 2.409,
+     "mean": 2.061,
+     "values": [
+      1.914,
+      2.409,
+      1.86
+     ]
+    },
+    "warm_end_to_end_s": {
+     "n": 3,
+     "min": 1.972,
+     "median": 1.991,
+     "max": 2.044,
+     "mean": 2.003,
+     "values": [
+      2.044,
+      1.991,
+      1.972
+     ]
+    },
+    "suspended_end_to_end_s": {
+     "n": 3,
+     "min": 3.726,
+     "median": 4.028,
+     "max": 4.301,
+     "mean": 4.018,
+     "values": [
+      4.028,
+      4.301,
+      3.726
+     ]
+    },
+    "checkpoint_commit_s": {
+     "n": 6,
+     "min": 0.656,
+     "median": 0.796,
+     "max": 0.833,
+     "mean": 0.775,
+     "values": [
+      0.747,
+      0.833,
+      0.813,
+      0.822,
+      0.656,
+      0.779
+     ]
+    },
+    "suspend_s": {
+     "n": 3,
+     "min": 0.545,
+     "median": 0.811,
+     "max": 1.315,
+     "mean": 0.89,
+     "values": [
+      0.811,
+      0.545,
+      1.315
+     ]
+    },
+    "pod_ready_s": {
+     "n": 3,
+     "min": 0.791,
+     "median": 0.794,
+     "max": 1.051,
+     "mean": 0.879,
+     "values": [
+      0.794,
+      1.051,
+      0.791
+     ]
+    },
+    "restore_s": {
+     "n": 3,
+     "min": 1.043,
+     "median": 1.09,
+     "max": 1.333,
+     "mean": 1.155,
+     "values": [
+      1.09,
+      1.333,
+      1.043
+     ]
+    },
+    "all_hash_ok": true,
+    "all_conversation_ok": true,
+    "test_parity": true,
+    "all_new_pod_after_resume": true
+   }
+  }
+ ]
+}

@@ -1,0 +1,479 @@
+{
+ "experiment": "fault_recovery",
+ "recorded_at_utc": "20261205T231853Z",
+ "environment": {
+  "host_os": "Linux-7.0.0-44-generic-x86_64-with-glibc2.39",
+  "python": "3.12.3",
+  "cpu_count": 20,
+  "kind": "kind v0.33.0 go1.26.7 linux/amd64",
+  "kubectl_server": "{\n  \"clientVersion\": {\n    \"major\": \"1\",\n    \"minor\": \"37\",\n    \"gitVersion\": \"v1.37.2\",\n    \"gitCommit\": \"c50e5395f1ae2d4a2c05f28fdcc38c0916cc1a32\",\n    \"gitTreeState\": \"clean\",\n    \"buildDate\": \"2026-10-27T12:04:48Z\",\n    \"goVersion\": \"go1.26.10\",\n    \"compiler\": \"gc\",\n    \"platform\": \"linux/amd64\"\n  },\n  \"kustomizeVersion\": \"v5.8.1\",\n  \"serverVersion\": {\n    \"major\": \"1\",\n    \"minor\": \"37\",\n    \"emulationMajor\": \"1\",\n    \"emulationMinor\": \"37\",\n    \"minCompatibilityMajor\": \"1\",\n    \"minCompatibilityMinor\": \"36\",\n    \"gitVersion\": \"v1.37.0\",\n    \"gitCommit\": \"f54c212e3a2f75d674b717a9b29052b20b60aefc\",\n    \"gitTreeState\": \"clean\",\n    \"buildDate\": \"2026-08-26T10:44:25Z\",\n    \"goVersion\": \"go1.26.6\",\n    \"compiler\": \"gc\",\n    \"platform\": \"linux/amd64\"\n  }\n}",
+  "docker": "28.5.1"
+ },
+ "results": [
+  {
+   "scenario": "A",
+   "prompt": "[trace:slow-bugfix] fix the tests and benchmark",
+   "fault_after": "call_4",
+   "mode": "restart",
+   "reps": 3,
+   "runs": [
+    {
+     "status": "SUCCEEDED",
+     "last_test_status": "SUCCESS",
+     "detect_s": 0.073432,
+     "fenced_s": 0.077887,
+     "new_worker_s": 2.469092,
+     "after_fault_to_done_s": 23.902489,
+     "total_task_s": 29.138877,
+     "tool_executions": 10,
+     "repeated_tool_executions": 4,
+     "repeated_calls": [
+      "call_1",
+      "call_2",
+      "call_3",
+      "call_4"
+     ]
+    },
+    {
+     "status": "SUCCEEDED",
+     "last_test_status": "SUCCESS",
+     "detect_s": 0.059432,
+     "fenced_s": 0.061943,
+     "new_worker_s": 1.987904,
+     "after_fault_to_done_s": 23.581627,
+     "total_task_s": 28.818834,
+     "tool_executions": 10,
+     "repeated_tool_executions": 4,
+     "repeated_calls": [
+      "call_1",
+      "call_2",
+      "call_3",
+      "call_4"
+     ]
+    },
+    {
+     "status": "SUCCEEDED",
+     "last_test_status": "SUCCESS",
+     "detect_s": 0.06725,
+     "fenced_s": 0.071196,
+     "new_worker_s": 2.044894,
+     "after_fault_to_done_s": 23.460436,
+     "total_task_s": 28.687347,
+     "tool_executions": 10,
+     "repeated_tool_executions": 4,
+     "repeated_calls": [
+      "call_1",
+      "call_2",
+      "call_3",
+      "call_4"
+     ]
+    }
+   ],
+   "summary": {
+    "detect_s": {
+     "n": 3,
+     "min": 0.059,
+     "median": 0.067,
+     "max": 0.073,
+     "mean": 0.067,
+     "values": [
+      0.073,
+      0.059,
+      0.067
+     ]
+    },
+    "new_worker_s": {
+     "n": 3,
+     "min": 1.988,
+     "median": 2.045,
+     "max": 2.469,
+     "mean": 2.167,
+     "values": [
+      2.469,
+      1.988,
+      2.045
+     ]
+    },
+    "after_fault_to_done_s": {
+     "n": 3,
+     "min": 23.46,
+     "median": 23.582,
+     "max": 23.902,
+     "mean": 23.648,
+     "values": [
+      23.902,
+      23.582,
+      23.46
+     ]
+    },
+    "total_task_s": {
+     "n": 3,
+     "min": 28.687,
+     "median": 28.819,
+     "max": 29.139,
+     "mean": 28.882,
+     "values": [
+      29.139,
+      28.819,
+      28.687
+     ]
+    },
+    "repeated_tool_executions": {
+     "n": 3,
+     "min": 4,
+     "median": 4,
+     "max": 4,
+     "mean": 4.0,
+     "values": [
+      4,
+      4,
+      4
+     ]
+    },
+    "all_succeeded": true
+   }
+  },
+  {
+   "scenario": "A",
+   "prompt": "[trace:slow-bugfix] fix the tests and benchmark",
+   "fault_after": "call_4",
+   "mode": "recovery",
+   "reps": 3,
+   "runs": [
+    {
+     "status": "SUCCEEDED",
+     "last_test_status": "SUCCESS",
+     "detect_s": 0.062232,
+     "fenced_s": 0.06487,
+     "new_worker_s": 1.689854,
+     "after_fault_to_done_s": 23.219363,
+     "total_task_s": 29.66127,
+     "tool_executions": 6,
+     "repeated_tool_executions": 0,
+     "repeated_calls": []
+    },
+    {
+     "status": "SUCCEEDED",
+     "last_test_status": "SUCCESS",
+     "detect_s": 0.076575,
+     "fenced_s": 0.07795,
+     "new_worker_s": 2.022669,
+     "after_fault_to_done_s": 23.440916,
+     "total_task_s": 29.675969,
+     "tool_executions": 6,
+     "repeated_tool_executions": 0,
+     "repeated_calls": []
+    },
+    {
+     "status": "SUCCEEDED",
+     "last_test_status": "SUCCESS",
+     "detect_s": 0.088235,
+     "fenced_s": 0.0933,
+     "new_worker_s": 1.927786,
+     "after_fault_to_done_s": 23.652491,
+     "total_task_s": 29.908382,
+     "tool_executions": 6,
+     "repeated_tool_executions": 0,
+     "repeated_calls": []
+    }
+   ],
+   "summary": {
+    "detect_s": {
+     "n": 3,
+     "min": 0.062,
+     "median": 0.077,
+     "max": 0.088,
+     "mean": 0.076,
+     "values": [
+      0.062,
+      0.077,
+      0.088
+     ]
+    },
+    "new_worker_s": {
+     "n": 3,
+     "min": 1.69,
+     "median": 1.928,
+     "max": 2.023,
+     "mean": 1.88,
+     "values": [
+      1.69,
+      2.023,
+      1.928
+     ]
+    },
+    "after_fault_to_done_s": {
+     "n": 3,
+     "min": 23.219,
+     "median": 23.441,
+     "max": 23.652,
+     "mean": 23.438,
+     "values": [
+      23.219,
+      23.441,
+      23.652
+     ]
+    },
+    "total_task_s": {
+     "n": 3,
+     "min": 29.661,
+     "median": 29.676,
+     "max": 29.908,
+     "mean": 29.749,
+     "values": [
+      29.661,
+      29.676,
+      29.908
+     ]
+    },
+    "repeated_tool_executions": {
+     "n": 3,
+     "min": 0,
+     "median": 0,
+     "max": 0,
+     "mean": 0.0,
+     "values": [
+      0,
+      0,
+      0
+     ]
+    },
+    "all_succeeded": true
+   }
+  },
+  {
+   "scenario": "B",
+   "prompt": "[trace:two-phase] fix the tests and benchmark twice",
+   "fault_after": "call_slow",
+   "mode": "restart",
+   "reps": 3,
+   "runs": [
+    {
+     "status": "SUCCEEDED",
+     "last_test_status": "SUCCESS",
+     "detect_s": 0.049343,
+     "fenced_s": 0.053279,
+     "new_worker_s": 2.505303,
+     "after_fault_to_done_s": 34.127424,
+     "total_task_s": 54.572695,
+     "tool_executions": 12,
+     "repeated_tool_executions": 5,
+     "repeated_calls": [
+      "call_1",
+      "call_2",
+      "call_3",
+      "call_4",
+      "call_slow"
+     ]
+    },
+    {
+     "status": "SUCCEEDED",
+     "last_test_status": "SUCCESS",
+     "detect_s": 0.066289,
+     "fenced_s": 0.070836,
+     "new_worker_s": 1.683169,
+     "after_fault_to_done_s": 33.332709,
+     "total_task_s": 53.755219,
+     "tool_executions": 12,
+     "repeated_tool_executions": 5,
+     "repeated_calls": [
+      "call_1",
+      "call_2",
+      "call_3",
+      "call_4",
+      "call_slow"
+     ]
+    },
+    {
+     "status": "SUCCEEDED",
+     "last_test_status": "SUCCESS",
+     "detect_s": 0.076459,
+     "fenced_s": 0.081178,
+     "new_worker_s": 1.923539,
+     "after_fault_to_done_s": 33.570077,
+     "total_task_s": 53.797625,
+     "tool_executions": 12,
+     "repeated_tool_executions": 5,
+     "repeated_calls": [
+      "call_1",
+      "call_2",
+      "call_3",
+      "call_4",
+      "call_slow"
+     ]
+    }
+   ],
+   "summary": {
+    "detect_s": {
+     "n": 3,
+     "min": 0.049,
+     "median": 0.066,
+     "max": 0.076,
+     "mean": 0.064,
+     "values": [
+      0.049,
+      0.066,
+      0.076
+     ]
+    },
+    "new_worker_s": {
+     "n": 3,
+     "min": 1.683,
+     "median": 1.924,
+     "max": 2.505,
+     "mean": 2.037,
+     "values": [
+      2.505,
+      1.683,
+      1.924
+     ]
+    },
+    "after_fault_to_done_s": {
+     "n": 3,
+     "min": 33.333,
+     "median": 33.57,
+     "max": 34.127,
+     "mean": 33.677,
+     "values": [
+      34.127,
+      33.333,
+      33.57
+     ]
+    },
+    "total_task_s": {
+     "n": 3,
+     "min": 53.755,
+     "median": 53.798,
+     "max": 54.573,
+     "mean": 54.042,
+     "values": [
+      54.573,
+      53.755,
+      53.798
+     ]
+    },
+    "repeated_tool_executions": {
+     "n": 3,
+     "min": 5,
+     "median": 5,
+     "max": 5,
+     "mean": 5.0,
+     "values": [
+      5,
+      5,
+      5
+     ]
+    },
+    "all_succeeded": true
+   }
+  },
+  {
+   "scenario": "B",
+   "prompt": "[trace:two-phase] fix the tests and benchmark twice",
+   "fault_after": "call_slow",
+   "mode": "recovery",
+   "reps": 3,
+   "runs": [
+    {
+     "status": "SUCCEEDED",
+     "last_test_status": "SUCCESS",
+     "detect_s": 0.078814,
+     "fenced_s": 0.085115,
+     "new_worker_s": 1.790036,
+     "after_fault_to_done_s": 18.510955,
+     "total_task_s": 40.586006,
+     "tool_executions": 7,
+     "repeated_tool_executions": 0,
+     "repeated_calls": []
+    },
+    {
+     "status": "SUCCEEDED",
+     "last_test_status": "SUCCESS",
+     "detect_s": 0.095399,
+     "fenced_s": 0.098118,
+     "new_worker_s": 2.797279,
+     "after_fault_to_done_s": 19.430618,
+     "total_task_s": 41.084594,
+     "tool_executions": 7,
+     "repeated_tool_executions": 0,
+     "repeated_calls": []
+    },
+    {
+     "status": "SUCCEEDED",
+     "last_test_status": "SUCCESS",
+     "detect_s": 0.085366,
+     "fenced_s": 0.089452,
+     "new_worker_s": 2.47466,
+     "after_fault_to_done_s": 19.203883,
+     "total_task_s": 40.873221,
+     "tool_executions": 7,
+     "repeated_tool_executions": 0,
+     "repeated_calls": []
+    }
+   ],
+   "summary": {
+    "detect_s": {
+     "n": 3,
+     "min": 0.079,
+     "median": 0.085,
+     "max": 0.095,
+     "mean": 0.087,
+     "values": [
+      0.079,
+      0.095,
+      0.085
+     ]
+    },
+    "new_worker_s": {
+     "n": 3,
+     "min": 1.79,
+     "median": 2.475,
+     "max": 2.797,
+     "mean": 2.354,
+     "values": [
+      1.79,
+      2.797,
+      2.475
+     ]
+    },
+    "after_fault_to_done_s": {
+     "n": 3,
+     "min": 18.511,
+     "median": 19.204,
+     "max": 19.431,
+     "mean": 19.048,
+     "values": [
+      18.511,
+      19.431,
+      19.204
+     ]
+    },
+    "total_task_s": {
+     "n": 3,
+     "min": 40.586,
+     "median": 40.873,
+     "max": 41.085,
+     "mean": 40.848,
+     "values": [
+      40.586,
+      41.085,
+      40.873
+     ]
+    },
+    "repeated_tool_executions": {
+     "n": 3,
+     "min": 0,
+     "median": 0,
+     "max": 0,
+     "mean": 0.0,
+     "values": [
+      0,
+      0,
+      0
+     ]
+    },
+    "all_succeeded": true
+   }
+  }
+ ]
+}
