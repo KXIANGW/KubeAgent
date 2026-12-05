@@ -6,8 +6,8 @@ phase plan: [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md); actual p
 verified evidence: [docs/PROGRESS.md](docs/PROGRESS.md). Agent rules: [AGENTS.md](AGENTS.md).
 
 > Status (2026-12-06): core MVP P0–P7 verified with the deterministic scripted agent on a
-> real kind + gVisor cluster. A **live LLM demo has not been run** (no API credential on the
-> host). Node pause recovery (P5b) is deferred. See docs/PROGRESS.md for evidence.
+> real kind + gVisor cluster, plus P5b (worker node pause recovery). A **live LLM demo has
+> not been run** (no API credential on the host). See docs/PROGRESS.md for evidence.
 
 ## What it does
 
@@ -18,8 +18,10 @@ verified evidence: [docs/PROGRESS.md](docs/PROGRESS.md). Agent rules: [AGENTS.md
 - **Compute multiplexing**: 3 (max 5) Actors share 2 (max 3) slots.
 - **Paired recovery points**: after every tool step, exact LangGraph `PostgresSaver`
   checkpoint ID + validated workspace archive in RustFS, committed in one PG transaction.
-- **Fault recovery**: Pod watch/relist detects lost sandboxes; lease-epoch fencing rejects
-  stale results/commits; the task resumes from the last committed step in a new Pod.
+- **Fault recovery**: Pod watch/relist detects lost sandboxes; exec probes + Node Lease
+  detect a frozen worker node (excluded from placement, old slot held until its Pod is
+  confirmed gone); lease-epoch fencing rejects stale results/commits; the task resumes from
+  the last committed step in a new Pod.
 - **Sandbox isolation**: gVisor, non-root, read-only rootfs, drop ALL, no SA token, no
   hostPath, default-deny NetworkPolicy, plus an argv allowlist command policy.
 
@@ -121,9 +123,12 @@ langgraph 1.2.25 + langgraph-checkpoint-postgres 3.2.1, FastAPI 0.165, Gradio 6.
   RAM, processes and background jobs are never preserved.
 - Single controller, no HA; startup reconcile is minimal and fails closed (unknown Pods/slots
   are quarantined, not reused).
-- Not done / deferred: live LLM demo (needs a credential), node pause recovery and Lease /
-  active probes (P5b), 5 actors/3 slots and 50 MiB matrices, OOM stress matrix, per-Pod
-  CPU/RAM metrics (no metrics-server).
+- Node failure is confirmed only from probe failures + a stale Node Lease with the API
+  reachable (~27 s for a paused kind worker); arbitrary network partitions are not handled
+  as HA. A force-deleted Pod object is treated as gone.
+- Not done / deferred: live LLM demo (needs a credential), 5 actors/3 slots and 50 MiB
+  matrices, OOM stress matrix, full controller-restart reconcile, per-Pod CPU/RAM metrics
+  (no metrics-server).
 
 ## Cleanup
 

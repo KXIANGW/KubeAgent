@@ -60,8 +60,13 @@ def build_sandbox_pod(
     assignment_id: str,
     epoch: int,
     slot_id: int,
+    exclude_nodes: tuple[str, ...] = (),
 ) -> dict[str, Any]:
-    """Hardened sandbox Pod manifest (PROJECT_SPEC section 10)."""
+    """Hardened sandbox Pod manifest (PROJECT_SPEC section 10).
+
+    ``exclude_nodes``: nodes the failure detector suspects/confirmed failed; the
+    replacement sandbox must not be scheduled there (required node affinity).
+    """
     spec: dict[str, Any] = {
         "automountServiceAccountToken": False,
         "enableServiceLinks": False,
@@ -129,6 +134,11 @@ def build_sandbox_pod(
     }
     if settings.sandbox_runtime == "gvisor":
         spec["runtimeClassName"] = "gvisor"
+    if exclude_nodes:
+        spec["affinity"]["nodeAffinity"] = {
+            "requiredDuringSchedulingIgnoredDuringExecution": {"nodeSelectorTerms": [{
+                "matchExpressions": [{"key": "kubernetes.io/hostname", "operator": "NotIn",
+                                      "values": sorted(exclude_nodes)}]}]}}
     return {
         "apiVersion": "v1",
         "kind": "Pod",
@@ -233,6 +243,7 @@ class RealKube:
         else:
             api_client = config.new_client_from_config(context=settings.kube_context)
         self.api = client.CoreV1Api(api_client)
+        self.context = settings.kube_context
         self.namespace = settings.sandbox_namespace
         self.timeout = request_timeout
         self._client = client
@@ -300,6 +311,28 @@ class RealKube:
             raise KubeUnavailable(str(exc)) from exc
         return [_pod_ref(p) for p in pods.items]
 
+    def node_lease_ages(self) -> dict[str, float]:
+        """Seconds since each Node Lease was renewed (kube-node-lease namespace)."""
+        from datetime import UTC, datetime
+
+        coordination = self._client.CoordinationV1Api(self.api.api_client)
+        try:
+            leases = coordination.list_namespaced_lease("kube-node-lease",
+                                                        _request_timeout=self.timeout)
+        except Exception as exc:
+            raise KubeUnavailable(str(exc)) from exc
+        now = datetime.now(UTC)
+        return {lease.metadata.name: (now - lease.spec.renew_time).total_seconds()
+                for lease in leases.items if lease.spec and lease.spec.renew_time}
+
+    def probe_pod(self, name: str, timeout: float) -> bool:
+        """Lightweight active probe: trusted exec of ``true`` within ``timeout``."""
+        from kubeagent.runtime.kube_exec import kubectl_exec
+
+        res = kubectl_exec(context=self.context, namespace=self.namespace, pod=name,
+                           command=["true"], timeout=timeout)
+        return res.exit_code == 0
+
     def watch_pods(self, on_event: Any, stop: Any) -> None:
         """Blocking Pod watch (run in a thread): calls ``on_event(type, PodRef)``.
 
@@ -342,6 +375,8 @@ class FakeKube:
         self.fail_create: list[Exception] = []  # popped per create call
         self.unavailable = False
         self.stuck_deletes: set[str] = set()  # names whose deletion never completes
+        self.paused_nodes: dict[str, float] = {}  # node -> monotonic pause time
+        self.manifests: dict[str, dict[str, Any]] = {}
         self._lock = threading.Lock()
         self._created_at: dict[str, float] = {}
 
@@ -358,7 +393,15 @@ class FakeKube:
             return self._add(name, manifest)
 
     def _add(self, name: str, manifest: dict[str, Any]) -> PodRef:
-        node = self.nodes[len(self.created) % len(self.nodes)]
+        excluded: set[str] = set()
+        for term in (manifest.get("spec", {}).get("affinity", {}).get("nodeAffinity", {})
+                     .get("requiredDuringSchedulingIgnoredDuringExecution", {})
+                     .get("nodeSelectorTerms", [])):
+            for expr in term["matchExpressions"]:
+                excluded.update(expr["values"])
+        candidates = [n for n in self.nodes if n not in excluded] or list(self.nodes)
+        node = candidates[len(self.created) % len(candidates)]
+        self.manifests[name] = manifest
         ref = PodRef(name, str(uuid.uuid4()), node, "Pending", False,
                      dict(manifest["metadata"]["labels"]))
         self.pods[name] = ref
@@ -403,6 +446,37 @@ class FakeKube:
     def kill(self, name: str) -> None:
         with self._lock:
             self.pods.pop(name, None)
+
+    def node_lease_ages(self) -> dict[str, float]:
+        with self._lock:
+            if self.unavailable:
+                raise KubeUnavailable("fake API unavailable")
+            now = time.monotonic()
+            return {n: (now - self.paused_nodes[n] + 5.0) if n in self.paused_nodes else 0.2
+                    for n in self.nodes}
+
+    def probe_pod(self, name: str, timeout: float) -> bool:
+        with self._lock:
+            pod = self.pods.get(name)
+            return pod is not None and pod.node not in self.paused_nodes
+
+    def pause_node(self, node: str) -> None:
+        """Freeze a node: probes to its Pods fail, its lease stops renewing, and deletion
+        of its Pods cannot complete until it is unpaused (like ``docker pause``)."""
+        with self._lock:
+            self.paused_nodes[node] = time.monotonic()
+            for pod in self.pods.values():
+                if pod.node == node:
+                    self.stuck_deletes.add(pod.name)
+
+    def unpause_node(self, node: str) -> None:
+        with self._lock:
+            self.paused_nodes.pop(node, None)
+            for name, pod in list(self.pods.items()):
+                if pod.node == node and pod.deleting:
+                    del self.pods[name]  # kubelet finishes the pending deletion
+                if pod.node == node:
+                    self.stuck_deletes.discard(name)
 
     def set_state(self, name: str, **changes: Any) -> None:
         """Simulate a status change, e.g. phase='Failed', reason='Error', deleting=True."""

@@ -22,6 +22,14 @@ fixed tool-call trace but every tool really runs in the sandbox. With a live LLM
 | 4 | Policy vs isolation | user2: `[trace:security-probe] run probes` | Security panel: `rm -rf /` POLICY_DENIED (not executed, no exit code); write to `/usr/lib` actually executed → exit 1 (read-only rootfs / permissions); env has no credentials; legitimate `rm -rf scratch` succeeds | `tests/integration/test_p6b_security.py` (full suite incl. network + canaries) |
 | 5 | Pod fault recovery | user1: `[trace:slow-bugfix] fix and benchmark`; when the 20 s step starts run `kubectl --context kind-kubeagent -n kubeagent-sandbox delete pod <user1 pod> --wait=false` | Security/fault panel: SANDBOX_LOST_DETECTED, ACTOR_FENCED; lifecycle RECOVERING → QUEUED → RESTORING; new Pod; WORKFLOW_RESUMED at step 4; only the interrupted step and later ones re-run; task SUCCEEDED | `tests/integration/test_p5a_pod_recovery.py`, `experiments/fault_recovery.py` |
 
+Optional (priority enhancement) - worker node pause: with only user1 running
+`[trace:slow-bugfix] ...`, find its node (`-o wide`), then `docker pause <that kubeagent-worker>`
+(never the control-plane). Expect SANDBOX_SUSPECT (~20 s), NODE_FAILURE_CONFIRMED (~27 s,
+Node Lease stale), a new Pod on the other worker, WORKFLOW_RESUMED at step 4, and the old
+slot QUARANTINED. Then **always** `docker unpause <node>`: the old Pod's deletion completes,
+SLOT_RELEASED (after quarantine) and NODE_RECOVERED follow. Automated:
+`tests/integration/test_p5b_node_pause.py` (unpauses in `finally`).
+
 Notes
 - Demo 5 timing: the slow step starts right after `write_file` appears in the tool log.
 - `kubectl delete pod` (graceful) is the only manual fault injection and targets only the

@@ -5,15 +5,15 @@
 ## Current state
 
 - Demo target: 2026-12-10（Asia/Taipei，確切時段未確認）；建議 12/09 feature freeze。
-- Core status: **CORE MVP VERIFIED with deterministic scripted agent（P0–P7）**；live LLM demo BLOCKED（無 credential）；P5b priority enhancement 待做。；priority enhancement: DEFERRED until core ready.
+- Core status: **CORE MVP VERIFIED with deterministic scripted agent（P0–P7）**；P5b priority enhancement VERIFIED；live LLM demo BLOCKED（無 credential）。；priority enhancement: DEFERRED until core ready.
 - Checkpoint backend: 尚未選定（優先 exact-ID PostgresSaver，60 分鐘 PoC 失敗採核准 JSONB）。
-- Current milestone: **P5b — priority enhancement（core 已完成）**
+- Current milestone: **Core + P5b 完成；剩餘為 DEFERRED 強化項與 live LLM（待 credential）**
 - Actual Git branch / last commit: `main`；以 `git log -1` 取得
 - Environment: 整合主機 `kk-linux`（Ubuntu 24.04.3, kernel 7.0.0-44-generic, x86_64, 20 CPU, 31 GiB RAM, ~196 GiB free）；user `kk` 屬 `docker` group，無 passwordless sudo
 - Docker / kind / gVisor: Docker 28.5.1；kind v0.33.0 cluster `kubeagent`（node `kindest/node:v1.37.0@sha256:a1ed56cf…`, containerd 2.3.4, kindnetd v20260820）；gVisor `release-20261130.0` bundle（sha512 `8550a08e…4aaf`）以 extraMounts 掛載於兩 worker，RuntimeClass `gvisor`→handler `runsc` 實測可用
 - LLM provider / credential: adapter `anthropic`（langchain-anthropic, default model `claude-opus-5-5`）已實作；主機上無 ANTHROPIC_API_KEY / `ant` 登入 → live LLM demo BLOCKED（需使用者提供 credential）。本機 Ollama 只有 `llama3.2:1b`（CPU），不適合作為 tool-calling demo。
 - Blocking issue: 無。inotify 已由使用者調整為 512 / 524288（2026-12-06 驗證）
-- Next action: P5b Node pause（docker pause/unpause 專案 worker）+ Lease/active probe；live LLM demo 需使用者提供 credential。
+- Next action: 使用者提供 LLM credential 後執行 live bugfix demo；有時間再做 5/3 容量、50 MiB、重複實驗、OOM 矩陣、in-cluster app 部署。
 
 ## Milestone tracker
 
@@ -26,7 +26,7 @@
 | P4a Checkpoint consistency | VERIFIED（Plan A：PostgresSaver exact checkpoint ID） | `tests/runtime/test_checkpoint_manager.py` 8 passed；`tests/integration/test_p4a_recovery.py` 2 passed（每個 tool step 配對 RP；step 3 後刪 Pod → 新 Pod 從 RP3 恢復，只執行 call_4/5）；全套 166 passed | `feat: add workflow and workspace recovery points` |
 | P4b Suspend/resume | VERIFIED | `tests/runtime/test_idle_suspend.py` 5 passed；`tests/integration/test_p4b_suspend_resume.py`（正式 60 s）1 passed：idle→suspend 61.5 s、90 s tool 未被回收、resume 新 Pod UID + 保留程式碼/對話；全套 172 passed | `feat: implement actor suspend and resume` |
 | P5a Pod Recovery (core) | VERIFIED | `tests/runtime/test_pod_monitor.py` 7 passed；`tests/integration/test_p5a_pod_recovery.py` 2 次實測：detect 0.067/0.083 s（watch）、新 worker ready 2.27/2.28 s、task 完成 23.98/23.90 s（含重跑 20 s 未提交步驟）；全套 181 passed | `feat: recover actors after sandbox pod failures` |
-| P5b Node pause/fast detection (priority enhancement) | DEFERRED | Core ready 後優先 | — |
+| P5b Node pause/fast detection (priority enhancement) | VERIFIED | `tests/runtime/test_node_health.py` 4 passed；`tests/integration/test_p5b_node_pause.py` 2 次實測：suspect 19.9/19.7 s、confirmed 27.0/26.7 s、新 worker 28.1/27.8 s、完成 49.3/49.5 s；unpause 後 quarantine 釋放 1.0 s | `feat: recover actors after worker node pause` |
 | P6a UI | VERIFIED（scripted LLM） | `tests/api/test_api.py` 6 passed；真 app（`make serve`）HTTP E2E：3 users/2 slots 第三位 QUEUED pos 1、API 狀態 = DB = K8s Pod；409 busy；跨使用者 404；Gradio callbacks（gradio_client）login/submit/refresh 顯示真實 tool log；全套 187 passed | `feat: add single-page coding agent interface` |
 | P6b Security | VERIFIED（OOM 矩陣 DEFERRED） | `tests/integration/test_p6b_security.py` 1 passed（agent 工具路徑 + trusted verifier + positive control）；全套 188 passed | `feat: verify sandbox isolation and command policies` |
 | P7 Evaluation | VERIFIED（核心實驗；5/3、50 MiB、Node 矩陣 DEFERRED） | `experiments/*.py` 4 組實測 + `experiments/results/SUMMARY.md`；乾淨重建 cluster 後全套 188 passed + app 3/2 demo E2E | `add: evaluation benchmarks and demo guide` |
@@ -38,7 +38,7 @@ Valid status: NOT STARTED / IN PROGRESS / BLOCKED / VERIFIED / DEFERRED. VERIFIE
 
 | Work | Status | Evidence / blocker |
 |---|---|---|
-| P5b Node pause/recovery, Lease and active probe | DEFERRED | — |
+| P5b Node pause/recovery, Lease and active probe | VERIFIED（見上） | — |
 | 5/3 capacity integration + expanded experiment matrix | DEFERRED | — |
 | Full scheduler/restart/orphan/failure injection suite | DEFERRED | — |
 | P8 optional tooling | DEFERRED | — |
@@ -194,6 +194,19 @@ Valid status: NOT STARTED / IN PROGRESS / BLOCKED / VERIFIED / DEFERRED. VERIFIE
 - E2E regression from clean cluster: `make cluster-down && make cluster-up sandbox-image storage netpol`（約 1 分鐘，storage host-backed 資料保留）→ `uv run pytest -q` → **188 passed**（338 s）→ `make serve` + HTTP E2E：3 users/2 slots 第三位 QUEUED、2 個 gVisor Pod、409、跨使用者 404、policy deny vs 實際執行錯誤、user2 idle 60 s 後 user3 自動執行成功（40 s）；app 停止前 idle monitor 已回收所有 sandbox，namespace 無殘留 Pod。
 - 未完成 / 風險：live LLM demo（需 API credential）；P5b Node pause + Lease/active probe；5/3、50 MiB、重複矩陣、OOM 矩陣；app 未部署進 cluster（host trusted process）；SIGINT 送到整個 process group 時 uvicorn 關閉會出現 CancelledError traceback（狀態皆 durable，下次啟動 reconcile）。
 - Next exact step: P5b。
+
+### 2026-12-06 — Phase P5b (priority enhancement) — Claude Code
+
+- Goal: 受控 worker node pause 的偵測、跨 Node 恢復與安全清理。
+- Changes: `src/kubeagent/runtime/health.py` `NodeHealthMonitor`（controller.start 時啟動的獨立 thread）：每 `probe_period_seconds=5` 對 RUNNING/IDLE Actor 的 Pod 平行做 trusted exec `true`（timeout 2 s），連續 3 次失敗 → `SANDBOX_SUSPECT`（只記錄、不 fence）；API 可達且該 Node 的 Lease（kube-node-lease）`renewTime` 超過 `node_lease_stale_seconds=30` → `NODE_FAILURE_CONFIRMED`：將 node 加入 `excluded_nodes`（新 Pod 以 required nodeAffinity NotIn 排除），對該 node 上的 Actor fence（epoch+1）、發 delete 但不等待（node 失聯無法確認停止）→ slot `QUARANTINED`、以 `RECOVERY` 重新排隊（只在仍有空 slot 時配置，不超額）；probe 恢復 → `SANDBOX_SUSPECT_CLEARED`；Lease 恢復 → `NODE_RECOVERED`、重新納入。API 不可達時不做判定。`on_sandbox_lost` 新增 `confirm_timeout`；`RealKube.node_lease_ages()/probe_pod()`；FakeKube `pause_node/unpause_node`（probe 失敗、lease 停止、刪除卡住直到 unpause）。
+- Verification commands and actual results:
+  - `uv run pytest tests/runtime/test_node_health.py` → 4 passed：pause → 2 次 tick 不 suspect、第 3 次 suspect + confirmed → 新 Pod 在另一 node、epoch 增加、舊 slot QUARANTINED（pod_name = 舊 Pod）→ 任務成功 → unpause 後 quarantine 解除、NODE_RECOVERED、excluded 清空；1 slot 全滿 → Actor QUEUED、slot QUARANTINED、不建立第二個 Pod，unpause 後才恢復；API outage + pause → 只有 suspect（api_reachable=false）不 confirm、仍 RUNNING；lease 新鮮的慢 probe → 只 suspect，恢復後 SUSPECT_CLEARED，從未 fence。
+  - `uv run pytest tests/integration/test_p5b_node_pause.py -s`（真 `docker pause`；暫停前核對 docker label `io.x-k8s.kind.cluster=kubeagent`、role=worker、Node label sandbox、另一 node Ready、恰有一個空 slot；`finally` 一定 unpause）→ passed，兩次實測（第二次在全套 regression 中），時間自 pause 起算：
+    - `suspect_s=19.922 confirmed_s=26.952 lease_age_at_confirm_s=34.3 new_worker_ready_s=28.07 resumed_s=28.075 task_done_s=49.272 paused_for_s=49.334 quarantine_released_after_unpause_s=1.039 node_recovered_after_unpause_s=3.287`
+    - `suspect_s=19.657 confirmed_s=26.691 lease_age_at_confirm_s=35.5 new_worker_ready_s=27.839 resumed_s=27.854 task_done_s=49.528 paused_for_s=49.835 quarantine_released_after_unpause_s=1.046 node_recovered_after_unpause_s=2.481`
+    - 驗證：暫停期間任務已在另一 node 完成，舊 slot 全程 QUARANTINED；write_file（已提交）只執行一次；WORKFLOW_RESUMED step 4；calc.py = 修正版；unpause 後舊 Pod NotFound、quarantine 釋放、namespace 只剩新 Pod、node 重新納入；三個 node 皆 Ready、容器皆 Up。
+  - 全套 `uv run pytest -q` → 192 passed、1 failed（`test_startup_reconcile_fails_closed`：FakeKube `_add` 假設 manifest 有 `spec`，測試植入的 orphan manifest 沒有）→ 修正 FakeKube 後 `tests/runtime tests/unit tests/api` → 173 passed；integration 部分在同一次全套中已全部通過（修正只影響 FakeKube）。
+- 限制：pause ≠ 程序被殺，舊 Pod 只在 node 回來且刪除完成後才視為停止；不保證任意 network partition；force delete 的 Pod object 仍會被視為已消失；確認時間受 Lease 更新週期影響（~27 s）。完整 controller restart reconcile、false-positive 大量矩陣延後。
 
 ## Session log template (append actual entries)
 

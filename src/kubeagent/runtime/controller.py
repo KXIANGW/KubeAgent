@@ -128,6 +128,10 @@ class RuntimeController:
         self._api_down = False
         self._lost_pending: set[tuple[str, int]] = set()
         self._watch_thread: threading.Thread | None = None
+        self.excluded_nodes: set[str] = set()  # suspect/failed nodes: no new placements
+        from kubeagent.runtime.health import NodeHealthMonitor
+
+        self.health = NodeHealthMonitor(self)
         self.tick_hooks: list[Any] = []  # extra periodic work (idle monitor, failure detector)
 
     # ------------------------------------------------------------------ bootstrap
@@ -363,6 +367,7 @@ class RuntimeController:
                 target=watch, args=(self._on_pod_event, self._stop),
                 name="kubeagent-pod-watch", daemon=True)
             self._watch_thread.start()
+            self.health.start(self._stop)
 
     def stop(self, wait: bool = True) -> None:
         self._stop.set()
@@ -477,9 +482,11 @@ class RuntimeController:
                              actor["lease_epoch"], reason, gone)
         return lost
 
-    def _handle_lost(self, actor_id: str, epoch: int, reason: str, gone: bool) -> None:
+    def _handle_lost(self, actor_id: str, epoch: int, reason: str, gone: bool,
+                     confirm_timeout: float | None = None) -> None:
         try:
-            self.on_sandbox_lost(actor_id, epoch, reason, pod_confirmed_gone=gone)
+            self.on_sandbox_lost(actor_id, epoch, reason, pod_confirmed_gone=gone,
+                                 confirm_timeout=confirm_timeout)
         finally:
             self._lost_pending.discard((actor_id, epoch))
 
@@ -569,7 +576,8 @@ class RuntimeController:
     def _create_pod(self, alloc: Allocation) -> PodRef:
         manifest = build_sandbox_pod(self.settings, name=alloc.pod_name,
                                      actor_id=alloc.actor_id, assignment_id=alloc.assignment_id,
-                                     epoch=alloc.epoch, slot_id=alloc.slot_id)
+                                     epoch=alloc.epoch, slot_id=alloc.slot_id,
+                                     exclude_nodes=tuple(sorted(self.excluded_nodes)))
         try:
             return self.kube.create_pod(manifest)
         except PodAlreadyExists:
@@ -709,12 +717,29 @@ class RuntimeController:
                     (f"allocation failed: {reason}"[:1000], alloc.actor_id))
                 self._set_status(conn, actor, A.FAILED, "allocation attempts exhausted")
 
-    def _delete_and_confirm(self, name: str, uid: str | None) -> bool:
+    def _delete_and_confirm(self, name: str, uid: str | None,
+                            timeout: float | None = None) -> bool:
         try:
             self.kube.delete_pod(name, uid)
         except KubeUnavailable:
             return False
-        return wait_pod_gone(self.kube, name, uid, self.delete_confirm_timeout)
+        return wait_pod_gone(self.kube, name, uid,
+                             self.delete_confirm_timeout if timeout is None else timeout)
+
+    def exclude_node(self, node: str) -> None:
+        self.excluded_nodes.add(node)
+
+    def include_node(self, node: str) -> None:
+        self.excluded_nodes.discard(node)
+
+    def submit_lost(self, actor_id: str, epoch: int, reason: str, *, gone: bool,
+                    confirm_timeout: float | None = None) -> None:
+        key = (actor_id, epoch)
+        if key in self._lost_pending:
+            return
+        self._lost_pending.add(key)
+        self._submit_job(actor_id, self._handle_lost, actor_id, epoch, reason, gone,
+                         confirm_timeout)
 
     # ------------------------------------------------------------------ task execution
 
@@ -822,8 +847,8 @@ class RuntimeController:
     # ------------------------------------------------------------------ failures
 
     def on_sandbox_lost(self, actor_id: str, epoch: int, reason: str, *,
-                        from_checkpointing: bool = False, pod_confirmed_gone: bool = False
-                        ) -> None:
+                        from_checkpointing: bool = False, pod_confirmed_gone: bool = False,
+                        confirm_timeout: float | None = None) -> None:
         """Fence the old assignment and recover from the last committed state.
 
         Increments the lease epoch so any late result/commit from the old worker is
@@ -846,7 +871,8 @@ class RuntimeController:
                              "note=%s, updated_at=now() WHERE slot_id=%s",
                              (f"fenced: {reason}"[:200], slot["slot_id"]))
         confirmed = pod_confirmed_gone or (
-            pod_name is not None and self._delete_and_confirm(pod_name, pod_uid))
+            pod_name is not None and self._delete_and_confirm(pod_name, pod_uid,
+                                                              confirm_timeout))
         requeue = False
         with self.db.tx() as conn:
             if slot:
