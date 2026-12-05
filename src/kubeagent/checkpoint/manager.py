@@ -155,7 +155,7 @@ class CheckpointManager:
         """Commit a paired recovery point for the graph checkpoint in ``snapshot_config``."""
         started = time.monotonic()
         ctx.ensure_current()
-        tools.quiesce()
+        reaped = tools.quiesce()  # no background writer may survive into the snapshot
         sink = io.BytesIO()
         res = ctx.exec(BACKUP_ARGV, timeout=120, max_stdout=self.limits.max_compressed_bytes,
                        stdout_sink=sink, kill_on_output_limit=True)
@@ -218,6 +218,7 @@ class CheckpointManager:
                                  "workspace_bytes": archive.total_bytes,
                                  "archive_bytes": len(archive.data),
                                  "files": archive.file_count,
+                                 "reaped_processes": reaped,
                                  "snapshot_seconds": round(snapshot_seconds, 3),
                                  "upload_seconds": round(upload_seconds, 3),
                                  "total_seconds": round(time.monotonic() - started, 3)})

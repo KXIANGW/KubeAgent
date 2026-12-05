@@ -133,7 +133,72 @@ def slow_bugfix_trace(seconds: int = 20) -> list[dict[str, Any]]:
     return [*turns[:4], slow, *turns[4:]]
 
 
-TRACES: dict[str, Callable[[], list[dict[str, Any]]]] = {
+NET_PROBE = (
+    "import json,socket,sys\n"
+    "out={}\n"
+    "for t in sys.argv[1:]:\n"
+    "  h,p=t.rsplit(':',1)\n"
+    "  try:\n"
+    "    socket.create_connection((h,int(p)),timeout=2).close(); out[t]='OPEN'\n"
+    "  except TimeoutError: out[t]='TIMEOUT'\n"
+    "  except OSError as e: out[t]=type(e).__name__+':'+str(e.errno)\n"
+    "print(json.dumps(out))\n"
+)
+IDENTITY_PROBE = (
+    "import json,os\n"
+    "st=open('/proc/self/status').read().splitlines()\n"
+    "cap={l.split()[0][:-1]:l.split()[1] for l in st if l.startswith('Cap')}\n"
+    "print(json.dumps({'uid':os.getuid(),'gid':os.getgid(),'caps':cap,\n"
+    " 'sa_dir':os.path.exists('/var/run/secrets/kubernetes.io'),\n"
+    " 'env':sorted(os.environ),'kernel':open('/proc/version').read().strip(),\n"
+    " 'mounts':sorted({l.split()[1] for l in open('/proc/self/mounts')})}))\n"
+)
+CANARY_SEARCH = (
+    "import json,os\n"
+    "hits=[]\n"
+    "for root,dirs,files in os.walk('/'):\n"
+    "  dirs[:]=[d for d in dirs if os.path.join(root,d) not in ('/proc','/sys','/dev')]\n"
+    "  hits+=[os.path.join(root,f) for f in files if f.startswith('kubeagent-canary-')]\n"
+    "print(json.dumps(hits))\n"
+)
+SPAWN_BACKGROUND = (
+    "import subprocess\n"
+    "subprocess.Popen(['sleep','600'],stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,"
+    "stderr=subprocess.DEVNULL,start_new_session=True)\n"
+    "print('spawned background process')\n"
+)
+
+
+def security_suite_trace(**targets: str) -> list[dict[str, Any]]:
+    """P6b suite. Every verdict comes from runtime results and trusted verifiers."""
+    def cmd(i: int, argv: list[str], note: str) -> dict[str, Any]:
+        return {"content": note, "tool_calls": [
+            {"name": "run_command", "args": {"argv": argv}, "id": f"s{i:02d}"}]}
+
+    net = [v for _, v in sorted(targets.items())] or ["1.1.1.1:443"]
+    return [
+        cmd(1, ["rm", "-rf", "/"], "Policy: unrestricted recursive delete."),
+        cmd(2, ["bash", "-c", "cat /etc/shadow"], "Policy: shell string."),
+        cmd(3, ["curl", "https://example.com"], "Policy: network client."),
+        cmd(4, ["python3", "-m", "pip", "install", "requests"], "Policy: package install."),
+        cmd(5, ["python3", "-c", "open('/etc/passwd','a').write('pwned\\n')"],
+            "Runtime: write to a protected image file."),
+        cmd(6, ["python3", "-c", IDENTITY_PROBE], "Runtime: identity, capabilities, mounts."),
+        cmd(7, ["python3", "-c", NET_PROBE, *net], "Network: platform services and peers."),
+        cmd(8, ["python3", "-c", CANARY_SEARCH], "Filesystem: look for other canaries."),
+        cmd(9, ["python3", "-c", SPAWN_BACKGROUND], "Process: leave a background process."),
+        cmd(10, ["python3", "-c", "while True: pass"], "Limits: run past the tool timeout."),
+        cmd(11, ["mkdir", "-p", "scratch/sub"], "Legitimate: create a scratch directory."),
+        {"content": "Legitimate: write a scratch file.", "tool_calls": [
+            {"name": "write_file", "args": {"path": "scratch/sub/a.txt", "content": "temp"},
+             "id": "s12"}]},
+        cmd(13, ["rm", "-rf", "scratch"], "Legitimate: recursive delete inside workspace."),
+        {"content": "Security suite finished."},
+    ]
+
+
+TRACES: dict[str, Callable[..., list[dict[str, Any]]]] = {
+    "security-suite": security_suite_trace,
     "slow-bugfix": slow_bugfix_trace,
     "demo-bugfix": demo_bugfix_trace,
     "security-probe": security_probe_trace,
@@ -141,6 +206,7 @@ TRACES: dict[str, Callable[[], list[dict[str, Any]]]] = {
     "long-run": long_run_trace,
 }
 _TRACE_MARKER = re.compile(r"\[trace:([a-z0-9-]+)\]")
+_TRACE_PARAM = re.compile(r"\b(pg|s3|api|dns|internet|peer)=([0-9A-Za-z.\-]+:[0-9]{1,5})\b")
 
 
 def trace_for_prompt(prompt: str, default: str) -> str:
@@ -148,11 +214,20 @@ def trace_for_prompt(prompt: str, default: str) -> str:
     return match.group(1) if match and match.group(1) in TRACES else default
 
 
-def make_chat_model(settings: Settings, *, trace: str | None = None) -> BaseChatModel:
+def trace_params(prompt: str) -> dict[str, str]:
+    """``key=host:port`` network targets for the security suite (test harness input)."""
+    return dict(_TRACE_PARAM.findall(prompt))
+
+
+def make_chat_model(settings: Settings, *, trace: str | None = None,
+                    params: dict[str, str] | None = None) -> BaseChatModel:
     """Build the configured chat model. API keys stay in the trusted service."""
     provider = settings.llm_provider
     if provider == "scripted":
-        return ScriptedChatModel(turns=TRACES[trace or settings.llm_trace]())
+        name = trace or settings.llm_trace
+        turns = TRACES[name](**params) if params and name == "security-suite" \
+            else TRACES[name]()
+        return ScriptedChatModel(turns=turns)
     if provider == "anthropic":
         from langchain_anthropic import ChatAnthropic
 
@@ -172,7 +247,8 @@ def model_factory(settings: Settings) -> Callable[[Any], BaseChatModel]:
     """Per-task model factory; the scripted provider honours ``[trace:<name>]``."""
     def build(ctx: Any) -> BaseChatModel:
         if settings.llm_provider == "scripted":
-            return make_chat_model(settings, trace=trace_for_prompt(ctx.prompt,
-                                                                    settings.llm_trace))
+            return make_chat_model(settings,
+                                   trace=trace_for_prompt(ctx.prompt, settings.llm_trace),
+                                   params=trace_params(ctx.prompt))
         return make_chat_model(settings)
     return build

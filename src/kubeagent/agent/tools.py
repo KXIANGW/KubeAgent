@@ -168,13 +168,18 @@ class SandboxTools:
             self.ctx.ensure_current()
             if res.timed_out:
                 result.status = "TIMEOUT"
-                # The local kill does not stop the remote process: reap and verify, or
-                # give up on this sandbox (recovery restores the last committed point).
-                self.ctx.emit("TOOL_CALL", result.event_payload())
-                killed = self.quiesce()
-                result.extra["reaped_processes"] = killed
                 result.output = (f"TIMEOUT after {self.ctx.settings.tool_timeout_seconds:.0f}s; "
                                  f"the command was stopped.")
+                # The local kill does not stop the remote process: reap and verify, or
+                # give up on this sandbox (recovery restores the last committed point).
+                try:
+                    result.extra["reaped_processes"] = self.quiesce()
+                except SandboxLost:
+                    result.extra["cleanup_confirmed"] = False
+                    self.ctx.emit("TOOL_CALL", result.event_payload())
+                    raise
+                result.extra["cleanup_confirmed"] = True
+                self.ctx.emit("TOOL_CALL", result.event_payload())
                 return result
             if res.exit_code == 0:
                 result.status = "SUCCESS"

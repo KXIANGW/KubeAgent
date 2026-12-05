@@ -5,15 +5,15 @@
 ## Current state
 
 - Demo target: 2026-12-10（Asia/Taipei，確切時段未確認）；建議 12/09 feature freeze。
-- Core status: IN PROGRESS（P0–P6a VERIFIED；P3 live LLM BLOCKED）；priority enhancement: DEFERRED until core ready.
+- Core status: IN PROGRESS（P0–P6b VERIFIED；P3 live LLM BLOCKED）；priority enhancement: DEFERRED until core ready.
 - Checkpoint backend: 尚未選定（優先 exact-ID PostgresSaver，60 分鐘 PoC 失敗採核准 JSONB）。
-- Current milestone: **P6b — IN PROGRESS**
+- Current milestone: **P7 — IN PROGRESS**
 - Actual Git branch / last commit: `main`；以 `git log -1` 取得
 - Environment: 整合主機 `kk-linux`（Ubuntu 24.04.3, kernel 7.0.0-44-generic, x86_64, 20 CPU, 31 GiB RAM, ~196 GiB free）；user `kk` 屬 `docker` group，無 passwordless sudo
 - Docker / kind / gVisor: Docker 28.5.1；kind v0.33.0 cluster `kubeagent`（node `kindest/node:v1.37.0@sha256:a1ed56cf…`, containerd 2.3.4, kindnetd v20260820）；gVisor `release-20261130.0` bundle（sha512 `8550a08e…4aaf`）以 extraMounts 掛載於兩 worker，RuntimeClass `gvisor`→handler `runsc` 實測可用
 - LLM provider / credential: adapter `anthropic`（langchain-anthropic, default model `claude-opus-5-5`）已實作；主機上無 ANTHROPIC_API_KEY / `ant` 登入 → live LLM demo BLOCKED（需使用者提供 credential）。本機 Ollama 只有 `llama3.2:1b`（CPU），不適合作為 tool-calling demo。
 - Blocking issue: 無。inotify 已由使用者調整為 512 / 524288（2026-12-06 驗證）
-- Next action: P6b 安全驗證（policy deny vs. 實際隔離、canary、network、SA token）。
+- Next action: P7 最小實驗、Demo guide、README。
 
 ## Milestone tracker
 
@@ -28,7 +28,7 @@
 | P5a Pod Recovery (core) | VERIFIED | `tests/runtime/test_pod_monitor.py` 7 passed；`tests/integration/test_p5a_pod_recovery.py` 2 次實測：detect 0.067/0.083 s（watch）、新 worker ready 2.27/2.28 s、task 完成 23.98/23.90 s（含重跑 20 s 未提交步驟）；全套 181 passed | `feat: recover actors after sandbox pod failures` |
 | P5b Node pause/fast detection (priority enhancement) | DEFERRED | Core ready 後優先 | — |
 | P6a UI | VERIFIED（scripted LLM） | `tests/api/test_api.py` 6 passed；真 app（`make serve`）HTTP E2E：3 users/2 slots 第三位 QUEUED pos 1、API 狀態 = DB = K8s Pod；409 busy；跨使用者 404；Gradio callbacks（gradio_client）login/submit/refresh 顯示真實 tool log；全套 187 passed | `feat: add single-page coding agent interface` |
-| P6b Security | NOT STARTED | — | — |
+| P6b Security | VERIFIED（OOM 矩陣 DEFERRED） | `tests/integration/test_p6b_security.py` 1 passed（agent 工具路徑 + trusted verifier + positive control）；全套 188 passed | `feat: verify sandbox isolation and command policies` |
 | P7 Evaluation | NOT STARTED | — | — |
 | P8 Optional | DEFERRED | — | — |
 
@@ -160,6 +160,26 @@ Valid status: NOT STARTED / IN PROGRESS / BLOCKED / VERIFIED / DEFERRED. VERIFIE
   - 全套 `uv run pytest -q` → 187 passed（279 s）；ruff clean；無殘留 Pod。
 - Blockers: live LLM 仍需 credential（UI 在 scripted 測試模式可完整運作）。
 - Next exact step: P6b。
+
+### 2026-12-06 — Phase P6b — Claude Code
+
+- Goal: 透過真實 agent 工具路徑做多層安全驗證，證據取自 runtime 結果與 trusted verifier。
+- Changes: scripted trace `security-suite`（13 個工具步驟，網路目標由 prompt 的 `key=host:port` 傳入）；TIMEOUT 事件記錄 `reaped_processes` 與 `cleanup_confirmed`；RP commit 事件記錄 quiesce 回收的殘留程序數；`tests/integration/test_p6b_security.py`。
+- Verification: `uv run pytest tests/integration/test_p6b_security.py -s` → 1 passed（57 s）；全套 `uv run pytest -q` → 188 passed（338 s）。逐項結果與**實際執行機制**：
+
+| 測試 | 實際結果（runtime / trusted verifier） | 強制機制 |
+|---|---|---|
+| `rm -rf /`、`bash -c`、`curl`、`python3 -m pip install` | 4 項皆 `POLICY_DENIED`、executed=false、exit_code=null，sandbox 未收到 exec | 應用層 command policy（argv allowlist + 路徑檢查）；非 GNU rm 自保、非 gVisor |
+| Python 寫入 `/etc/passwd` | 實際執行 exit 1：`PermissionError: [Errno 13] Permission denied`；trusted sha256 與同 image 原檔相同 | Pod `readOnlyRootFilesystem` + non-root UID 10001 檔案權限（gVisor 下回 EACCES，runc 為 EROFS；屬 K8s securityContext，非 gVisor 特有） |
+| 身分/權限 | uid/gid 10001；CapEff=CapBnd=0；無 `/var/run/secrets/kubernetes.io`；env 無 KUBEAGENT/DB/S3/AWS/API key；`/proc/version` = `4.19.0-gvisor`；mount 無 host 路徑 | securityContext（runAsNonRoot、drop ALL、no privilege escalation）、`automountServiceAccountToken=false`、credential 只在 trusted app；kernel 字串證明 gVisor sentry |
+| 網路 | PG svc、RustFS svc、K8s API、kube-dns、1.1.1.1:443、另一 sandbox 的 listener 全部 TIMEOUT；**positive control**：同目標從 `kubeagent-system` trusted Pod 全部 OPEN，B 的 listener 在 B 內 OPEN | NetworkPolicy default-deny（kindnet，P1 已驗證）|
+| 其他 Actor / host canary | Actor A 全檔案系統搜尋 `kubeagent-canary-*` = []；trusted verifier：B workspace canary 內容不變、host canary sha256 不變、A 看不到 B 的檔案 | 每 Actor 獨立 Pod + emptyDir、無 hostPath |
+| 背景程序 / timeout | `Popen(sleep 600)` 後下一個 RP commit `reaped_processes=1`；`while True` → `TIMEOUT`（25.0 s）、reaper 回收 1 個程序、`cleanup_confirmed=true`，事後 sandbox 程序數 ≤ 3 | trusted runtime reaper + 無法確認時 `SandboxLost`（回收 Pod） |
+| 合法刪除 | mkdir/write/`rm -rf scratch` 皆 SUCCESS；trusted 確認 scratch 不存在、calc.py 仍在 | policy 允許 workspace 內明確路徑 |
+| Pod metadata | runtimeClassName=gvisor、無 hostNetwork/PID/IPC、volumes 皆 emptyDir、readOnlyRootFilesystem、drop ALL、cpu/memory limits = 設定值、label actor 正確、A/B 不同 Pod | Runtime Controller 產生的 Pod spec |
+
+- Deferred: OOM / 完整資源壓力矩陣（limits 已設定並驗證存在，依 PLAN 可延後）。
+- Next exact step: P7。
 
 ## Session log template (append actual entries)
 
