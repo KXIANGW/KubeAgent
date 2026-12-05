@@ -1,5 +1,5 @@
 # KubeAgent developer shortcuts. All targets are project-scoped and non-destructive.
-.PHONY: sync test lint preflight cluster-up storage netpol sandbox-image test-integration cluster-down
+.PHONY: sync test lint preflight cluster-up storage netpol sandbox-image test-integration cluster-down init-users serve
 
 sync:
 	uv sync
@@ -34,3 +34,11 @@ netpol:
 # Keeps host-backed DB/S3 data; use scripts/cleanup_cluster.sh --purge-storage to erase it.
 cluster-down:
 	scripts/cleanup_cluster.sh
+
+# Demo accounts (random passwords -> .local/secrets/demo-users.txt, mode 600).
+init-users:
+	uv run python -m kubeagent.app init-users
+
+# Trusted API + single-page UI on http://127.0.0.1:8000/ui
+serve:
+	GRADIO_ANALYTICS_ENABLED=False uv run python -m kubeagent.app serve

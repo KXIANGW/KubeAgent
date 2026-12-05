@@ -5,15 +5,15 @@
 ## Current state
 
 - Demo target: 2026-12-10（Asia/Taipei，確切時段未確認）；建議 12/09 feature freeze。
-- Core status: IN PROGRESS（P0–P5a VERIFIED；P3 live LLM BLOCKED）；priority enhancement: DEFERRED until core ready.
+- Core status: IN PROGRESS（P0–P6a VERIFIED；P3 live LLM BLOCKED）；priority enhancement: DEFERRED until core ready.
 - Checkpoint backend: 尚未選定（優先 exact-ID PostgresSaver，60 分鐘 PoC 失敗採核准 JSONB）。
-- Current milestone: **P6a — IN PROGRESS**
+- Current milestone: **P6b — IN PROGRESS**
 - Actual Git branch / last commit: `main`；以 `git log -1` 取得
 - Environment: 整合主機 `kk-linux`（Ubuntu 24.04.3, kernel 7.0.0-44-generic, x86_64, 20 CPU, 31 GiB RAM, ~196 GiB free）；user `kk` 屬 `docker` group，無 passwordless sudo
 - Docker / kind / gVisor: Docker 28.5.1；kind v0.33.0 cluster `kubeagent`（node `kindest/node:v1.37.0@sha256:a1ed56cf…`, containerd 2.3.4, kindnetd v20260820）；gVisor `release-20261130.0` bundle（sha512 `8550a08e…4aaf`）以 extraMounts 掛載於兩 worker，RuntimeClass `gvisor`→handler `runsc` 實測可用
 - LLM provider / credential: adapter `anthropic`（langchain-anthropic, default model `claude-opus-5-5`）已實作；主機上無 ANTHROPIC_API_KEY / `ant` 登入 → live LLM demo BLOCKED（需使用者提供 credential）。本機 Ollama 只有 `llama3.2:1b`（CPU），不適合作為 tool-calling demo。
 - Blocking issue: 無。inotify 已由使用者調整為 512 / 524288（2026-12-06 驗證）
-- Next action: P6a 單頁 FastAPI + Gradio UI（demo auth、ownership、durable events）。
+- Next action: P6b 安全驗證（policy deny vs. 實際隔離、canary、network、SA token）。
 
 ## Milestone tracker
 
@@ -27,7 +27,7 @@
 | P4b Suspend/resume | VERIFIED | `tests/runtime/test_idle_suspend.py` 5 passed；`tests/integration/test_p4b_suspend_resume.py`（正式 60 s）1 passed：idle→suspend 61.5 s、90 s tool 未被回收、resume 新 Pod UID + 保留程式碼/對話；全套 172 passed | `feat: implement actor suspend and resume` |
 | P5a Pod Recovery (core) | VERIFIED | `tests/runtime/test_pod_monitor.py` 7 passed；`tests/integration/test_p5a_pod_recovery.py` 2 次實測：detect 0.067/0.083 s（watch）、新 worker ready 2.27/2.28 s、task 完成 23.98/23.90 s（含重跑 20 s 未提交步驟）；全套 181 passed | `feat: recover actors after sandbox pod failures` |
 | P5b Node pause/fast detection (priority enhancement) | DEFERRED | Core ready 後優先 | — |
-| P6a UI | NOT STARTED | — | — |
+| P6a UI | VERIFIED（scripted LLM） | `tests/api/test_api.py` 6 passed；真 app（`make serve`）HTTP E2E：3 users/2 slots 第三位 QUEUED pos 1、API 狀態 = DB = K8s Pod；409 busy；跨使用者 404；Gradio callbacks（gradio_client）login/submit/refresh 顯示真實 tool log；全套 187 passed | `feat: add single-page coding agent interface` |
 | P6b Security | NOT STARTED | — | — |
 | P7 Evaluation | NOT STARTED | — | — |
 | P8 Optional | DEFERRED | — | — |
@@ -144,6 +144,22 @@ Valid status: NOT STARTED / IN PROGRESS / BLOCKED / VERIFIED / DEFERRED. VERIFIE
   - 全套 `uv run pytest -q` → 181 passed（249 s）；ruff clean；無殘留 Pod。
 - Notes: 時間以 PostgreSQL `clock_timestamp()` 從注入當下起算。Node 失聯（docker pause）、Lease/active probe 屬 P5b（priority enhancement，DEFERRED）。
 - Next exact step: P6a UI。
+
+### 2026-12-06 — Phase P6a — Claude Code
+
+- Goal: 單頁 FastAPI + Gradio UI，demo auth、ownership check、durable event polling。
+- Changes: `src/kubeagent/api/{auth,service,app}.py`、`src/kubeagent/ui/page.py`、`src/kubeagent/app.py`（`init-users` / `serve`）、schema 新增 `sessions`（只存 token SHA-256）、Makefile `init-users`/`serve`、dependencies fastapi/uvicorn/gradio 6.33（dev: httpx）。
+  - Auth：固定 demo 帳號 user1..N（N = actor_count），`init-users` 產生隨機密碼寫入 `.local/secrets/demo-users.txt`（0600，gitignored），DB 只存 scrypt hash；login 發 256-bit 不可猜測 bearer token（12 h），未知帳號也做等量 scrypt；身分只來自 token，不接受 client 提供 actor id。
+  - API（SPEC 7）：`POST /auth/login`、`GET /actor/me`、`GET /actor/me/events`（自己 Actor 的 lifecycle/安全事件）、`POST /actor/tasks`（202；busy → 409 `actor_busy`）、`GET /tasks/{id}`、`GET /tasks/{id}/events?after=`（durable cursor）、`GET /health`（只回 DB 健康）。他人 task/event → 404（不洩漏存在）。關閉 /docs、/openapi。
+  - UI（/ui，單頁）：登入、任務輸入、Agent 回覆、Tool Call Log（tool、argv/參數摘要、status、executed、exit、ms、stdout/stderr）、Security / fault events（POLICY_DENIED 標示 not executed、ACTOR_FENCED、SANDBOX_LOST_DETECTED、CHECKPOINT_REJECTED…）、Actor Status（status/Pod/node/epoch/idle 倒數/queue position/RP）+ lifecycle 事件。gr.Timer 每秒從 DB 重讀（重新整理即可補讀）。全部資料經與 REST 相同的 ownership-checked service，不在 UI 合成結果。
+  - App 以可信 host process 執行（kube context `kind-kubeagent` + kind port mapping 連 PG/RustFS）；in-cluster app image/RBAC 部署延後（非核心）。
+- Issue fixed: `serve` 原本在 `mount_gradio_app` 之後覆寫 lifespan，導致 Gradio queue 未啟動、callbacks 卡住；改為 `FastAPI(lifespan=...)` 交給 Gradio 包裝。
+- Verification commands and actual results:
+  - `uv run pytest tests/api` → 6 passed：scrypt；錯密碼/未知帳號/偽造 token/無 token → 401；帶 actor_id 欄位無法冒充；409 actor_busy 含 task_id；user2 讀 user1 task/events → 404；cursor `after`；3 users/2 slots 第三位 QUEUED position 1，API 狀態 = DB = FakeKube Pod；IDLE 持有 worker 時第三位仍等待，釋放後自動執行；/health 無敏感欄位；422 驗證；/ui 200、/docs 404；UI rows 區分 POLICY_DENIED（executed NO、exit 空）與 EXECUTION_ERROR（executed yes、exit 1）。
+  - 真 app E2E（`make init-users && make serve`，scripted LLM，真 kind/gVisor/RustFS）：3 個 demo user 登入並提交 → user1、user2 取得 gVisor Pod（kubectl 顯示 2 個 Running、runtimeClassName gvisor），user3 `QUEUED` position 1；user1 再提交 → 409；user2 讀 user1 task → 404；security probe：`rm -rf /` POLICY_DENIED executed=False exit=None，寫 `/usr/lib` EXECUTION_ERROR executed=True exit=1；user2 idle 60 s 被 suspend 後 user3 自動執行並 SUCCEEDED（36 s 內）。`gradio_client` 呼叫 UI callbacks：login 成功/錯誤密碼失敗、submit、refresh 顯示真實 status 與 tool log。
+  - 全套 `uv run pytest -q` → 187 passed（279 s）；ruff clean；無殘留 Pod。
+- Blockers: live LLM 仍需 credential（UI 在 scripted 測試模式可完整運作）。
+- Next exact step: P6b。
 
 ## Session log template (append actual entries)
 

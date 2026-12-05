@@ -123,3 +123,12 @@ CREATE TABLE IF NOT EXISTS events (
 );
 CREATE INDEX IF NOT EXISTS events_actor_cursor ON events (actor_id, event_id);
 CREATE INDEX IF NOT EXISTS events_task_cursor ON events (task_id, event_id);
+
+-- Demo sessions (P6a): only the SHA-256 of the bearer token is stored.
+CREATE TABLE IF NOT EXISTS sessions (
+    token_hash  text PRIMARY KEY,
+    user_id     text NOT NULL REFERENCES users(user_id),
+    created_at  timestamptz NOT NULL DEFAULT clock_timestamp(),
+    expires_at  timestamptz NOT NULL
+);
+CREATE INDEX IF NOT EXISTS sessions_user ON sessions (user_id);

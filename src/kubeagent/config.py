@@ -155,6 +155,7 @@ class Settings(BaseSettings):
         return self
 
 
-def load_settings(env_file: str | None = None, **overrides: object) -> Settings:
+def load_settings(env_file: str | tuple[str, ...] | None = None,
+                  **overrides: object) -> Settings:
     """Load settings from the environment (optionally an env file) plus explicit overrides."""
     return Settings(_env_file=env_file, **overrides)  # type: ignore[call-arg]
