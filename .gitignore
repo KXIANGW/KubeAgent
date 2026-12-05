@@ -1,0 +1,37 @@
+# Python / uv
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+dist/
+build/
+
+# Secrets and credentials (never commit)
+.env
+.env.*
+!.env.example
+*.kubeconfig
+kubeconfig*
+*.pem
+*.key
+secrets/
+
+# Project-local downloads and runtime bundles (gVisor bundle, tool caches)
+.local/
+
+# Workspace snapshots, dumps and experiment scratch data
+*.dump
+*.sql.gz
+snapshots/
+experiments/results/raw/
+*.tar.gz
+*.tgz
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
