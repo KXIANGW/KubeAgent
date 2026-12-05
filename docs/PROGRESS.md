@@ -5,15 +5,15 @@
 ## Current state
 
 - Demo target: 2026-12-10（Asia/Taipei，確切時段未確認）；建議 12/09 feature freeze。
-- Core status: IN PROGRESS（P0–P3 VERIFIED；P3 live LLM BLOCKED）；priority enhancement: DEFERRED until core ready.
+- Core status: IN PROGRESS（P0–P4a VERIFIED；P3 live LLM BLOCKED）；priority enhancement: DEFERRED until core ready.
 - Checkpoint backend: 尚未選定（優先 exact-ID PostgresSaver，60 分鐘 PoC 失敗採核准 JSONB）。
-- Current milestone: **P4a — IN PROGRESS**
+- Current milestone: **P4b — IN PROGRESS**
 - Actual Git branch / last commit: `main`；以 `git log -1` 取得
 - Environment: 整合主機 `kk-linux`（Ubuntu 24.04.3, kernel 7.0.0-44-generic, x86_64, 20 CPU, 31 GiB RAM, ~196 GiB free）；user `kk` 屬 `docker` group，無 passwordless sudo
 - Docker / kind / gVisor: Docker 28.5.1；kind v0.33.0 cluster `kubeagent`（node `kindest/node:v1.37.0@sha256:a1ed56cf…`, containerd 2.3.4, kindnetd v20260820）；gVisor `release-20261130.0` bundle（sha512 `8550a08e…4aaf`）以 extraMounts 掛載於兩 worker，RuntimeClass `gvisor`→handler `runsc` 實測可用
 - LLM provider / credential: adapter `anthropic`（langchain-anthropic, default model `claude-opus-5-5`）已實作；主機上無 ANTHROPIC_API_KEY / `ant` 登入 → live LLM demo BLOCKED（需使用者提供 credential）。本機 Ollama 只有 `llama3.2:1b`（CPU），不適合作為 tool-calling demo。
 - Blocking issue: 無。inotify 已由使用者調整為 512 / 524288（2026-12-06 驗證）
-- Next action: P4a checkpoint（先做 60 分鐘 exact-ID PostgresSaver PoC）。
+- Next action: P4b 60 秒 idle suspend / resume。
 
 ## Milestone tracker
 
@@ -23,7 +23,7 @@
 | P1 Environment | VERIFIED | `uv run pytest tests/integration` 10 passed（3 Ready nodes、gVisor on both workers + runc baseline、hardening、PG/RustFS persistence、kindnet NetworkPolicy deny + positive controls、binary tar cross-node round trip） | `feat: set up local cluster and sandbox runtime` |
 | P2 Actor runtime | VERIFIED | `tests/runtime` 19 passed（FakeKube + 真實 PG）；`tests/integration/test_p2_runtime.py` 真實 kind 3 actors/2 slots 通過；全套 87 passed | `feat: implement actor lifecycle and worker allocation` |
 | P3 Coding agent/tools | VERIFIED (deterministic) / live LLM BLOCKED | `tests/integration/test_p3_agent.py` 3 passed（scripted bugfix trace 實際在 gVisor sandbox 執行 pytest 由 2 failed→4 passed；security probe trace）；unit policy/tools 全過；全套 156 passed | `feat: integrate coding agent and sandbox tools` |
-| P4a Checkpoint consistency | NOT STARTED | — | — |
+| P4a Checkpoint consistency | VERIFIED（Plan A：PostgresSaver exact checkpoint ID） | `tests/runtime/test_checkpoint_manager.py` 8 passed；`tests/integration/test_p4a_recovery.py` 2 passed（每個 tool step 配對 RP；step 3 後刪 Pod → 新 Pod 從 RP3 恢復，只執行 call_4/5）；全套 166 passed | `feat: add workflow and workspace recovery points` |
 | P4b Suspend/resume | NOT STARTED | — | — |
 | P5a Pod Recovery (core) | NOT STARTED | — | — |
 | P5b Node pause/fast detection (priority enhancement) | DEFERRED | Core ready 後優先 | — |
@@ -106,6 +106,18 @@ Valid status: NOT STARTED / IN PROGRESS / BLOCKED / VERIFIED / DEFERRED. VERIFIE
   - 全套 `uv run pytest -q` → 156 passed（unit+runtime+integration）。
 - Blockers: live LLM credential 未提供 → 真實 LLM E2E 未執行（不得宣稱）。`ScriptedChatModel` 僅供開發/量測，不等同真實 Agent demo。
 - Next exact step: P4a exact checkpoint PoC。
+
+### 2026-12-06 — Phase P4a — Claude Code
+
+- Goal: 每個已執行工具邊界提交配對的 workflow + workspace recovery point，恢復只用已提交指標。
+- PoC（06:03–06:05，約 5 分鐘，遠低於 60 分鐘 timebox）：`langgraph-checkpoint-postgres 3.2.1` + `interrupt_after=["tools"]`。確認：(1) `invoke(None, {thread_id, checkpoint_id=<非最新的第 2 個邊界>})` 從該邊界續跑，只執行 call_3，不重播前面工具，也不是從 latest；(2) 舊分支 checkpoint 仍可用 exact ID 讀取；(3) 新連線（模擬 controller 重啟）可讀 exact ID；(4) 以 task_done checkpoint 為基礎提交新任務會保留歷史。→ **採 Plan A，不需 JSONB fallback。**
+- 實作：`src/kubeagent/checkpoint/manager.py`（`ObjectStore` RustFS content-addressed immutable object；`CheckpointManager` 同時實作 WorkspaceLifecycle 與 WorkflowRecovery）。Commit 協定：fencing → quiesce（reaper 確認無殘留程序）→ trusted exec `tar -czf -`（固定 argv、bounded、超過上限 kill）→ canonical 驗證 → 上傳並驗證 → 單一 PostgreSQL transaction（`FOR UPDATE` 重新檢查 epoch、插入 RP、移動 `current_recovery_point_id`、`RECOVERY_POINT_COMMITTED` event）。舊 epoch 的 commit → `STALE_COMMIT_REJECTED`，指標不動。上傳/commit 失敗 → 指標不動、`SandboxLost` 讓 controller 回收 Pod 從前一個 RP 恢復。Runner 以 `stream_mode="checkpoints"` 取得**本次執行產生的 exact checkpoint**（不查 thread latest，避免被 fenced zombie 寫入的 checkpoint 混入）；同 task 的 `tool_done` RP → 從該邊界續跑（`WORKFLOW_RESUMED`）；同 task `task_done` → 不重跑直接回結果；工具執行後、提交前發生錯誤（dirty）→ 視為 `SandboxLost` 避免 workspace 與 workflow 不一致。Restore：只取 `rp_id <= current pointer` 的已提交 RP，驗證 image/schema 版本、sha256、重新 canonicalize；壞掉 → 標 `invalid_reason` 並 fallback 至前一個有效 RP；有已提交 RP 但全部無效 → fail closed（不偷偷 reseed）；無任何 RP → seed。`recovery_points` schema 改為存 `graph_thread_id/graph_checkpoint_ns/graph_checkpoint_id/phase`。
+- Verification commands and actual results:
+  - `uv run pytest tests/runtime/test_checkpoint_manager.py` → 8 passed：配對 exact checkpoint（steps=3）+ workspace object 內容；stale epoch commit 被拒且指標不變；upload / commit 注入失敗指標不變，且 thread latest（未提交）≠ 使用的 checkpoint；restore 不含最後一次提交後才執行的 step；最新 object 被竄改 → `CHECKSUM_MISMATCH` 並 fallback；全部無效 → `CheckpointFailed`；AgentRunner 從 step 3 續跑只執行 call_4、call_5。
+  - `uv run pytest tests/integration/test_p4a_recovery.py`（真 kind + gVisor + RustFS + PostgreSQL）→ 2 passed：(1) bugfix 任務產生 6 個 RP（5 tool_done + 1 task_done），每個 exact checkpoint 的 steps 對應、RustFS object sha256 = DB 記錄、step 1–3 的 calc.py 為原版、step 4 起為修正版；(2) step 3 RP 提交後刪除 sandbox Pod：下一個 exec transport failure → `SandboxLost` → fencing（`ACTOR_FENCED`）→ 新 epoch、新 Pod → `WORKSPACE_RESTORED`（rp = step 3）+ `WORKFLOW_RESUMED`（step 3）→ 只執行 call_4、call_5，任務 SUCCEEDED，新 Pod 內 calc.py = 修正版。
+  - 全套 `uv run pytest -q` → 166 passed；`ruff check` clean；測試後 sandbox namespace 無殘留 Pod；測試 bucket 每次建立後刪除。
+- Notes: 此階段的 Pod 遺失是由下一次 exec 失敗偵測；Pod watch/relist 主動偵測與恢復時間量測屬 P5a。
+- Next exact step: P4b idle monitor（60 秒）→ suspend（驗證已提交 task_done RP、刪 Pod、確認後釋放 slot）→ 新任務 resume。
 
 ## Session log template (append actual entries)
 

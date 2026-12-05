@@ -92,8 +92,13 @@ CREATE TABLE IF NOT EXISTS recovery_points (
     rp_id                    bigserial PRIMARY KEY,
     actor_id                 text NOT NULL REFERENCES actors(actor_id),
     task_id                  text REFERENCES tasks(task_id),
-    state_backend            text NOT NULL,
-    workflow_state           jsonb NOT NULL,
+    phase                    text NOT NULL CHECK (phase IN ('tool_done', 'task_done')),
+    -- Plan A (PROJECT_SPEC 8.3): exact LangGraph PostgresSaver checkpoint identity.
+    state_backend            text NOT NULL DEFAULT 'langgraph-postgres',
+    graph_thread_id          text NOT NULL,
+    graph_checkpoint_ns      text NOT NULL DEFAULT '',
+    graph_checkpoint_id      text NOT NULL,
+    workflow_state           jsonb NOT NULL DEFAULT '{}'::jsonb,  -- metadata only
     workflow_schema_version  integer NOT NULL,
     step_id                  integer NOT NULL,
     workspace_key            text NOT NULL,
@@ -102,6 +107,7 @@ CREATE TABLE IF NOT EXISTS recovery_points (
     workspace_files          integer NOT NULL,
     image_version            text NOT NULL,
     epoch                    bigint NOT NULL,
+    invalid_reason           text,
     committed_at             timestamptz NOT NULL DEFAULT clock_timestamp()
 );
 CREATE INDEX IF NOT EXISTS recovery_points_actor ON recovery_points (actor_id, rp_id);
