@@ -1,0 +1,165 @@
+# Trusted stateful storage pinned to the control-plane node, backed by the dedicated host
+# directory mounted at /var/lib/kubeagent-storage (kind extraMounts). Runs as the host
+# user's UID (@HOST_UID@) so host-side files stay owned by the project user.
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: kubeagent-postgres
+spec:
+  capacity: {storage: 5Gi}
+  accessModes: [ReadWriteOnce]
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: kubeagent-local
+  local: {path: /var/lib/kubeagent-storage/postgres}
+  nodeAffinity:
+    required:
+      nodeSelectorTerms:
+        - matchExpressions:
+            - {key: kubeagent.io/role, operator: In, values: [system]}
+---
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: kubeagent-rustfs
+spec:
+  capacity: {storage: 10Gi}
+  accessModes: [ReadWriteOnce]
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: kubeagent-local
+  local: {path: /var/lib/kubeagent-storage/rustfs}
+  nodeAffinity:
+    required:
+      nodeSelectorTerms:
+        - matchExpressions:
+            - {key: kubeagent.io/role, operator: In, values: [system]}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: postgres-data, namespace: kubeagent-storage}
+spec:
+  storageClassName: kubeagent-local
+  volumeName: kubeagent-postgres
+  accessModes: [ReadWriteOnce]
+  resources: {requests: {storage: 5Gi}}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: rustfs-data, namespace: kubeagent-storage}
+spec:
+  storageClassName: kubeagent-local
+  volumeName: kubeagent-rustfs
+  accessModes: [ReadWriteOnce]
+  resources: {requests: {storage: 10Gi}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: postgres, namespace: kubeagent-storage}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: postgres}}
+  template:
+    metadata: {labels: {app: postgres}}
+    spec:
+      automountServiceAccountToken: false
+      nodeSelector: {kubeagent.io/role: system}
+      tolerations:
+        - {key: node-role.kubernetes.io/control-plane, operator: Exists, effect: NoSchedule}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: @HOST_UID@
+        runAsGroup: @HOST_GID@
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: postgres
+          image: postgres:17.12-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
+          imagePullPolicy: IfNotPresent
+          env:
+            - {name: POSTGRES_DB, value: kubeagent}
+            - {name: POSTGRES_USER, value: kubeagent}
+            - name: POSTGRES_PASSWORD
+              valueFrom: {secretKeyRef: {name: postgres-auth, key: password}}
+            - {name: PGDATA, value: /var/lib/postgresql/data/pgdata}
+          ports: [{containerPort: 5432, name: pg}]
+          readinessProbe:
+            exec: {command: ["pg_isready", "-U", "kubeagent", "-d", "kubeagent", "-h", "127.0.0.1"]}
+            periodSeconds: 5
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
+          resources:
+            requests: {cpu: 200m, memory: 256Mi}
+            limits: {cpu: "2", memory: 1Gi}
+          volumeMounts:
+            - {name: data, mountPath: /var/lib/postgresql/data}
+            - {name: run, mountPath: /var/run/postgresql}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - {name: data, persistentVolumeClaim: {claimName: postgres-data}}
+        - {name: run, emptyDir: {}}
+        - {name: tmp, emptyDir: {}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: postgres, namespace: kubeagent-storage}
+spec:
+  type: NodePort
+  selector: {app: postgres}
+  ports: [{name: pg, port: 5432, targetPort: 5432, nodePort: 30432}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: rustfs, namespace: kubeagent-storage}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: rustfs}}
+  template:
+    metadata: {labels: {app: rustfs}}
+    spec:
+      automountServiceAccountToken: false
+      nodeSelector: {kubeagent.io/role: system}
+      tolerations:
+        - {key: node-role.kubernetes.io/control-plane, operator: Exists, effect: NoSchedule}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: @HOST_UID@
+        runAsGroup: @HOST_GID@
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: rustfs
+          image: rustfs/rustfs:1.0.7@sha256:69bd3c4d8d79b74723bfd68c9fbd9085155d4d4b44a5a136d87502f3075cc68c
+          imagePullPolicy: IfNotPresent
+          env:
+            - {name: RUSTFS_VOLUMES, value: /data}
+            - {name: RUSTFS_OBS_LOG_DIRECTORY, value: ""}
+            - {name: RUSTFS_CONSOLE_ENABLE, value: "false"}
+            - name: RUSTFS_ACCESS_KEY
+              valueFrom: {secretKeyRef: {name: rustfs-auth, key: access-key}}
+            - name: RUSTFS_SECRET_KEY
+              valueFrom: {secretKeyRef: {name: rustfs-auth, key: secret-key}}
+          ports: [{containerPort: 9000, name: s3}]
+          readinessProbe:
+            httpGet: {path: /health/ready, port: 9000}
+            periodSeconds: 5
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: {drop: ["ALL"]}
+          resources:
+            requests: {cpu: 200m, memory: 256Mi}
+            limits: {cpu: "2", memory: 1Gi}
+          volumeMounts:
+            - {name: data, mountPath: /data}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - {name: data, persistentVolumeClaim: {claimName: rustfs-data}}
+        - {name: tmp, emptyDir: {}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: rustfs, namespace: kubeagent-storage}
+spec:
+  type: NodePort
+  selector: {app: rustfs}
+  ports: [{name: s3, port: 9000, targetPort: 9000, nodePort: 30900}]

@@ -96,3 +96,14 @@ def test_quantity_parsers():
     assert parse_memory_bytes("256Mi") == 256 * 1024**2
     with pytest.raises(ValueError):
         parse_memory_bytes("1G")
+
+
+def test_secrets_are_masked(tmp_path):
+    env = tmp_path / "k.env"
+    env.write_text("KUBEAGENT_DATABASE_URL=postgresql://u:topsecret@h/db\n"
+                   "KUBEAGENT_S3_SECRET_KEY=s3secretvalue\n")
+    s = load_settings(env_file=str(env))
+    assert s.database_url is not None
+    assert s.database_url.get_secret_value().endswith("@h/db")
+    dumped = repr(s) + str(s.model_dump())
+    assert "topsecret" not in dumped and "s3secretvalue" not in dumped

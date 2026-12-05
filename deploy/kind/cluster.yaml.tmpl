@@ -1,0 +1,55 @@
+# Rendered by scripts/setup_cluster.sh (absolute host paths substituted). Do not edit the
+# rendered copy in .local/; edit this template.
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: kubeagent
+networking:
+  apiServerAddress: "127.0.0.1"
+containerdConfigPatches:
+  - |-
+    [plugins."io.containerd.grpc.v1.cri".containerd.runtimes.runsc]
+      runtime_type = "io.containerd.runsc.v1"
+    [plugins."io.containerd.grpc.v1.cri".containerd.runtimes.runsc.options]
+      TypeUrl = "io.containerd.runsc.v1.options"
+      ConfigPath = "/etc/containerd/runsc.toml"
+nodes:
+  - role: control-plane
+    image: @NODE_IMAGE@
+    labels:
+      kubeagent.io/role: system
+    extraMounts:
+      # Dedicated host-backed state for PostgreSQL / RustFS (trusted storage pods only).
+      - hostPath: @STORAGE_DIR@
+        containerPath: /var/lib/kubeagent-storage
+    extraPortMappings:
+      # Loopback-only access from the host for the trusted app during development.
+      - containerPort: 30432
+        hostPort: @PG_HOST_PORT@
+        listenAddress: "127.0.0.1"
+        protocol: TCP
+      - containerPort: 30900
+        hostPort: @S3_HOST_PORT@
+        listenAddress: "127.0.0.1"
+        protocol: TCP
+  - role: worker
+    image: @NODE_IMAGE@
+    labels:
+      kubeagent.io/role: sandbox
+    extraMounts: &gvisor_mounts
+      - hostPath: @GVISOR_BUNDLE@/runsc
+        containerPath: /usr/local/bin/runsc
+        readOnly: true
+      - hostPath: @GVISOR_BUNDLE@/containerd-shim-runsc-v1
+        containerPath: /usr/local/bin/containerd-shim-runsc-v1
+        readOnly: true
+      - hostPath: @GVISOR_BUNDLE@/gvisor-bin
+        containerPath: /usr/local/bin/gvisor-bin
+        readOnly: true
+      - hostPath: @REPO_ROOT@/deploy/kind/runsc.toml
+        containerPath: /etc/containerd/runsc.toml
+        readOnly: true
+  - role: worker
+    image: @NODE_IMAGE@
+    labels:
+      kubeagent.io/role: sandbox
+    extraMounts: *gvisor_mounts

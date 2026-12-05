@@ -1,0 +1,29 @@
+# Sandbox namespace: deny all ingress and egress. Trusted exec goes through the
+# kubelet/API server and is not pod-network traffic, so it keeps working.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-all
+  namespace: kubeagent-sandbox
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+---
+# Storage namespace: only trusted pods (kubeagent-system) and the kind node network
+# (host loopback NodePort access + kubelet probes) may connect. Sandbox pod IPs
+# (pod CIDR) are not in the allowed set. Egress is not needed by storage services.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: storage-ingress-trusted-only
+  namespace: kubeagent-storage
+spec:
+  podSelector: {}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kubeagent-system
+        - ipBlock:
+            cidr: @NODE_NETWORK_CIDR@

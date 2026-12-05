@@ -1,0 +1,22 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: kubeagent-system
+  labels:
+    kubeagent.io/zone: trusted
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: kubeagent-storage
+  labels:
+    kubeagent.io/zone: trusted
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: kubeagent-sandbox
+  labels:
+    kubeagent.io/zone: untrusted
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: latest

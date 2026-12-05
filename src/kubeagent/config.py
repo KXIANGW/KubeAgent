@@ -11,7 +11,7 @@ from __future__ import annotations
 import re
 from typing import Literal
 
-from pydantic import Field, field_validator, model_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Hard limits from AGENTS.md / PROJECT_SPEC section 4. Not configurable.
@@ -86,6 +86,14 @@ class Settings(BaseSettings):
     system_namespace: str = "kubeagent-system"
     storage_namespace: str = "kubeagent-storage"
     sandbox_namespace: str = "kubeagent-sandbox"
+    sandbox_image: str = "kubeagent-sandbox:0.1.0"
+
+    # --- Trusted storage (credentials never reach the sandbox) ---
+    database_url: SecretStr | None = None
+    s3_endpoint: str | None = None
+    s3_access_key: SecretStr | None = None
+    s3_secret_key: SecretStr | None = None
+    s3_bucket: str = "kubeagent-workspaces"
 
     @field_validator("max_concurrent_tasks_per_actor")
     @classmethod
@@ -137,6 +145,6 @@ class Settings(BaseSettings):
         return self
 
 
-def load_settings(**overrides: object) -> Settings:
-    """Load settings from the environment, with explicit overrides (e.g. tests)."""
-    return Settings(**overrides)  # type: ignore[arg-type]
+def load_settings(env_file: str | None = None, **overrides: object) -> Settings:
+    """Load settings from the environment (optionally an env file) plus explicit overrides."""
+    return Settings(_env_file=env_file, **overrides)  # type: ignore[call-arg]

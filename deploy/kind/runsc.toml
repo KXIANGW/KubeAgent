@@ -1,0 +1,4 @@
+# Options passed to runsc by containerd-shim-runsc-v1 (mounted read-only on worker nodes).
+# kubelet in kind uses the systemd cgroup driver, so runsc must too.
+[runsc_config]
+  systemd-cgroup = "true"

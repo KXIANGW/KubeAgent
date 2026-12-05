@@ -5,8 +5,7 @@ virtualization course project. Design: [docs/PROJECT_SPEC.md](docs/PROJECT_SPEC.
 phase plan: [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md); actual progress and
 verified evidence: [docs/PROGRESS.md](docs/PROGRESS.md). Agent rules: [AGENTS.md](AGENTS.md).
 
-> Status: P0 scaffold only. No cluster, runtime, agent or UI is implemented yet; see
-> PROGRESS for what has really been verified.
+> Status: see docs/PROGRESS.md for what has actually been verified.
 
 ## Prerequisites (verified on the P0 host)
 
@@ -30,6 +29,21 @@ such as `TOOL_MISSING`, `DOCKER_PERMISSION_DENIED`, `DOCKER_DAEMON_UNAVAILABLE`,
 (`CLUSTER_PRESENT` / `CLUSTER_ABSENT`). Add `--json` (`PYTHONPATH=src python3 -m
 kubeagent.preflight --json`) for machine-readable output. Preflight never creates, deletes, or
 switches clusters or contexts.
+
+## Local cluster (P1, verified on the P0 host)
+
+```bash
+make cluster-up        # kind cluster "kubeagent": 1 control-plane + 2 gVisor workers
+make sandbox-image     # build + kind load kubeagent-sandbox:0.1.0
+make storage           # PostgreSQL + RustFS on the control-plane (secrets in .local/secrets/)
+make netpol            # default-deny sandbox + storage ingress policy
+make test-integration  # P1 acceptance tests (skipped if the cluster does not exist)
+make cluster-down      # delete only the kubeagent cluster; host-backed data is kept
+```
+
+The gVisor bundle (`release-20261130.0`, sha512-verified) is downloaded into `.local/gvisor/` and
+mounted read-only into the workers via kind `extraMounts`. No host installation or sudo is
+required. All commands pass `--context kind-kubeagent` explicitly.
 
 ## Configuration
 

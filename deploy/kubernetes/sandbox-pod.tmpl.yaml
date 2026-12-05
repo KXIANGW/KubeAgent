@@ -1,0 +1,50 @@
+# Reference sandbox Pod (P1 PoC). The runtime controller builds the same spec in code.
+# Placeholders: @NAME@ @RUNTIME_CLASS_LINE@ @NODE_NAME_LINE@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: @NAME@
+  namespace: kubeagent-sandbox
+  labels:
+    app.kubernetes.io/name: kubeagent-sandbox
+    kubeagent.io/purpose: poc
+spec:
+  @RUNTIME_CLASS_LINE@
+  @NODE_NAME_LINE@
+  automountServiceAccountToken: false
+  enableServiceLinks: false
+  hostNetwork: false
+  hostPID: false
+  hostIPC: false
+  restartPolicy: Never
+  terminationGracePeriodSeconds: 5
+  nodeSelector:
+    kubeagent.io/role: sandbox
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 10001
+    runAsGroup: 10001
+    fsGroup: 10001
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: sandbox
+      image: kubeagent-sandbox:0.1.0
+      imagePullPolicy: Never
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        privileged: false
+        capabilities:
+          drop: ["ALL"]
+      resources:
+        requests: {cpu: 250m, memory: 256Mi, ephemeral-storage: 64Mi}
+        limits: {cpu: "1", memory: 512Mi, ephemeral-storage: 160Mi}
+      volumeMounts:
+        - {name: workspace, mountPath: /workspace}
+        - {name: tmp, mountPath: /tmp}
+  volumes:
+    - name: workspace
+      emptyDir: {sizeLimit: 64Mi}
+    - name: tmp
+      emptyDir: {sizeLimit: 64Mi}
