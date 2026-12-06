@@ -4,7 +4,7 @@
 PY ?= scripts/py
 
 .PHONY: requirements preflight test test-integration test-all lint cluster-up \
-	sandbox-image storage netpol cluster-down init-users serve
+	sandbox-image storage netpol cluster-down init-users demo-reset serve
 
 # Regenerate requirements.txt (pip/conda install) from uv.lock.
 requirements:
@@ -49,6 +49,11 @@ cluster-down:
 # Demo accounts; random passwords go to .local/secrets/demo-users.txt (mode 600).
 init-users:
 	$(PY) -m kubeagent.app init-users
+
+# Erase all Actors, tasks, conversations and workspaces; issue new demo passwords.
+# Keeps the cluster and storage deployment. Stop `make serve` first.
+demo-reset:
+	$(PY) -m kubeagent.app reset-demo --yes
 
 # Trusted API + UI on http://127.0.0.1:8000/ui
 serve:

@@ -3,12 +3,15 @@
 ## 準備
 
 ```bash
-make cluster-up sandbox-image storage netpol   # 已建好可略過
-make init-users
-make serve
+make preflight                                  # 工具、Docker、cluster 是否存在
+kubectl --context kind-kubeagent get nodes      # 3 個 Ready；cluster 不存在時先 make cluster-up sandbox-image storage netpol
+make demo-reset                                 # 清空之前的任務與 workspace，重新產生密碼（serve 必須先停止）
+cat .local/secrets/demo-users.txt               # 新密碼
+make serve                                      # http://127.0.0.1:8000/ui
 ```
 
-- 用最多三個瀏覽器視窗開啟 http://127.0.0.1:8000/ui，各登入一位使用者（密碼在 `.local/secrets/demo-users.txt`）。
+- 用最多三個瀏覽器視窗開啟 http://127.0.0.1:8000/ui，各登入一位使用者。
+- 從其他電腦看時，用 SSH 或 VS Code 把 8000 port 轉到本機。
 - 旁邊開一個終端機觀察 Pod：
 
 ```bash
@@ -34,8 +37,9 @@ watch -n1 kubectl --context kind-kubeagent -n kubeagent-sandbox get pods -o wide
 | 5 | Pod 故障恢復 | user1：`[trace:slow-bugfix] fix and benchmark`；Tool Call Log 出現 write_file 後，執行 `kubectl --context kind-kubeagent -n kubeagent-sandbox delete pod <user1 的 Pod> --wait=false` | SANDBOX_LOST_DETECTED、ACTOR_FENCED；RECOVERING → QUEUED → RESTORING；新 Pod 從 step 4 繼續（WORKFLOW_RESUMED），已提交的步驟不重跑；任務 SUCCEEDED | `tests/integration/test_p5a_pod_recovery.py` |
 
 Demo 1 的注意事項：
-- 跑過修 bug 任務的使用者，workspace 已經修好，模型可能會依對話歷史回答「已修正」。先送 `[trace:run-tests] check` 確認測試仍會失敗。
-- 實測一次約 8 次 LLM 呼叫、約 50 秒（每分鐘 10 次的限速）。
+- 用 `make demo-reset` 之後還沒跑過修 bug 任務的使用者。已經修好的 workspace 再送一次，模型應該回答測試已通過、沒有修改；回覆下方的「Recorded from this task's tool calls」會列出這次實際寫入的檔案。
+- 實測一次約 7–8 次 LLM 呼叫、約 50 秒（每分鐘 10 次的限速）。
+- Demo 前先用一位使用者試跑一次，確認 Gemini 沒有回 429 或 503。不能用時，改送 `[trace:demo-bugfix] fix the bug`（固定腳本，結果相同，不耗額度）。
 
 Demo 5 的注意事項：
 - 只用一般的 `kubectl delete pod`，不要加 `--force --grace-period=0`。強制刪除會在容器確定停止前就移除 API 物件，controller 會因此誤判舊 Pod 已停止。
@@ -49,11 +53,22 @@ Demo 5 的注意事項：
 
 自動化版本：`tests/integration/test_p5b_node_pause.py`（在 `finally` 中執行 unpause）。
 
-## 結束
+## 結束與清理
 
-- 用 Ctrl-C 停止 `make serve`。
-- 留下的閒置 Pod 會在下次啟動時處理，也可以手動刪除：
+在 `make serve` 的終端機按 Ctrl+C，服務會立即結束。最後的 `make: *** [...] Interrupt` 是 make 自己印的，可以忽略。執行中的任務不會遺失，下次啟動時會從最後提交的步驟繼續。
+
+依需要選一種：
+
+| 目的 | 指令 | 保留 |
+|---|---|---|
+| 刪除留下的 sandbox Pod | `kubectl --context kind-kubeagent -n kubeagent-sandbox delete pods -l app.kubernetes.io/managed-by=kubeagent` | 全部資料；下次啟動也會自動處理 |
+| 重新開始 demo | `make demo-reset` | cluster、storage、`.env`；任務、對話、workspace、密碼全部重來 |
+| 刪除 cluster | `make cluster-down` | `.local/storage` 中的 PostgreSQL 與 RustFS 資料 |
+| 全部刪除 | `scripts/cleanup_cluster.sh --purge-storage` | 只剩 `.env`、`.local/gvisor`、`.local/secrets` |
+
+刪除 cluster 後重建：
 
 ```bash
-kubectl --context kind-kubeagent -n kubeagent-sandbox delete pods -l app.kubernetes.io/managed-by=kubeagent
+make cluster-up sandbox-image storage netpol
+make init-users
 ```

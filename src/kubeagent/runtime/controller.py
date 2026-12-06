@@ -374,7 +374,7 @@ class RuntimeController:
         self._wake.set()
         if self._thread and wait:
             self._thread.join(timeout=10)
-        self.executor.shutdown(wait=wait, cancel_futures=False)
+        self.executor.shutdown(wait=wait, cancel_futures=not wait)
 
     def _loop(self) -> None:
         while not self._stop.is_set():

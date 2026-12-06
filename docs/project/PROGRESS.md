@@ -5,13 +5,13 @@
 ## 目前狀態
 
 - Demo：2026-12-10（Asia/Taipei），建議 12/09 功能凍結。
-- 完成：P0–P7 核心 MVP、P5b worker node pause 恢復；live LLM（`gemini-3.5-flash-lite`）修 bug 實測 1 次成功。
+- 完成：P0–P7 核心 MVP、P5b worker node pause 恢復、5/3 容量測試；live LLM（`gemini-3.5-flash-lite`）修 bug 實測成功，已修正「把之前任務的修改說成這次做的」問題。
 - Checkpoint：PostgresSaver + exact checkpoint ID（Plan A）。
 - 環境：整合主機 `kk-linux`（Ubuntu 24.04.3、x86_64、20 CPU、31 GiB RAM）；使用者屬 `docker` group，無 sudo；inotify 512 / 524288。
 - 叢集：Docker 28.5.1、kind v0.33.0（`kindest/node:v1.37.0`）、gVisor `release-20261130.0`（以 extraMounts 掛到兩個 worker）。
 - LLM：`config/kubeagent.yaml` 的 `llm.use` 選擇模型，key 放在 `.env`；anthropic adapter 尚未實測。
 - Blocker：無。
-- 下一步：照 [docs/guide/demo.md](../guide/demo.md) 完整排練；有時間再做 50 MiB、重複實驗、OOM 測試、app 部署進 cluster。
+- 下一步：`make demo-reset` 後照 [docs/guide/demo.md](../guide/demo.md) 完整排練；排練通過後再評估 app 部署進 cluster。有時間再做 50 MiB、重複實驗、OOM 測試。
 - 最新 commit：`git log -1`。
 
 ## Milestone tracker
@@ -251,6 +251,16 @@ Valid status: NOT STARTED / IN PROGRESS / BLOCKED / VERIFIED / DEFERRED. VERIFIE
 
 - 變更：system prompt 由 `graph.py` 的常數移到 `config/prompts/system.md`；新增設定 `agent.system_prompt_file`（相對路徑以 repo 根目錄為準，可用 `KUBEAGENT_AGENT_SYSTEM_PROMPT_FILE` 覆寫）。`AgentRunner.run` 每個任務開始時讀檔，修改後不需重啟；檔案不存在或為空時任務失敗，沒有內建備用 prompt。`build_graph` 改為必須傳入 `system_prompt`。
 - 驗證：新增 3 個 unit test（預設檔可讀、每次重新讀取、空檔與缺檔報錯、graph 送出的 SystemMessage 即檔案內容）；`make lint` 通過；`make test` 190 passed、21 deselected。
+
+### 2026-12-07 — Live LLM 任務紀錄、Ctrl+C、demo reset — Claude Code
+
+- Live LLM 問題：同一 Actor 的 workspace 已被前一個任務修好後，再要求修 bug，Gemini 只執行 run_tests，卻回覆「I fixed `calc.py` … using write_file」（修正前實測重現）。
+  - 修正：`agent/graph.py` 新增 `task_activity()`，只從本任務（最後一則使用者訊息之後）已執行的工具結果整理出寫入的檔案、rm/mv/cp/mkdir 與 python3 指令、最後一次測試狀態；每次 LLM 呼叫把 `config/prompts/task_status.md` 填好後接在 system prompt 後面。同一份紀錄存入任務結果（`tools_executed`、`files_written`、`file_commands`、`last_test_status`），UI 在回覆下方另外標示「Recorded from this task's tool calls (not written by the model)」。
+  - 驗證（live Gemini，共約 15 次請求）：已修好的 workspace 兩次皆回覆測試已通過、沒有修改（`files_written: []`）；全新含 bug 的 workspace 修好 calc.py，紀錄 `files_written: ["calc.py"]`、測試 SUCCESS。
+- Ctrl+C：原本 uvicorn 會一直等瀏覽器的 Gradio 串流連線關閉，`make serve` 停不下來；第二次 Ctrl+C 才結束並印出 traceback。改為收到 SIGINT/SIGTERM 立即結束（`os._exit`）：所有已提交狀態都在 PostgreSQL/RustFS，下次啟動 `startup_reconcile` 會提高 epoch、刪除舊 Pod、把執行中任務重新排入佇列。實測：開著 heartbeat 串流並有一個執行中任務時，Ctrl+C 0.25 秒結束、無 traceback；重新啟動後該任務在新 Pod（epoch 8）重新執行。
+- `make demo-reset`（`kubeagent.app reset-demo --yes`）：刪除 sandbox Pod、清空應用資料庫的 schema、清空 workspace bucket，再重新建立 demo 帳號。`make serve` 執行中時拒絕執行；沒有 `--yes` 時拒絕執行。以臨時 database 與 bucket 驗證：tasks 0、users 3、objects 0、密碼已更換。
+- 文件：README 加上目錄角色對照表（前端、後端、agent、控制層）；demo.md 補上準備、結束與四種清理方式；configuration.md、security.md 更新。
+- 測試：`make lint` 通過；`make test` 193 passed；`make test-integration` 21 passed。
 
 ## Session log template (append actual entries)
 

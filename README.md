@@ -40,15 +40,22 @@ flowchart LR
 
 ## 目錄
 
+前端、後端與 agent 在同一個 Python 套件、同一個 process 中，以子目錄區分：
+
+| 角色 | 位置 | 內容 |
+|---|---|---|
+| 前端 | `src/kubeagent/ui/` | Gradio 單頁介面，直接呼叫 `api/service.py` |
+| 後端 API | `src/kubeagent/api/` | FastAPI 路由、登入、service 層（UI 與 REST 共用） |
+| Agent | `src/kubeagent/agent/` | LangGraph 流程、模型、sandbox 工具、指令政策 |
+| Agent prompt | `config/prompts/` | system prompt 與每個任務的紀錄範本，不在程式中 |
+| 控制層 | `src/kubeagent/runtime/` | Runtime Controller：排程、Pod 生命週期、故障偵測 |
+| 狀態 | `src/kubeagent/checkpoint/`、`db/` | recovery point（PostgresSaver + RustFS）、schema |
+| 進入點 | `src/kubeagent/app.py` | `serve`、`init-users`、`reset-demo`，把以上各部分組起來 |
+| Sandbox | `docker/`、`deploy/kubernetes/` | sandbox image、Pod 範本、NetworkPolicy |
+
 ```text
-src/kubeagent/
-  agent/        LangGraph agent、模型、工具、指令政策
-  runtime/      Runtime Controller、Pod 管理、故障偵測
-  checkpoint/   recovery point（PostgresSaver + RustFS）
-  api/ ui/      REST API、Gradio 單頁介面
-  db/           schema 與資料存取
-  config.py     設定載入
-config/         共用設定 kubeagent.yaml、prompts/system.md
+src/kubeagent/  ui/ api/ agent/ runtime/ checkpoint/ db/ actor/、app.py、config.py
+config/         共用設定 kubeagent.yaml、prompts/
 scripts/        叢集建置、storage、網路政策、清理
 deploy/         kind 與 Kubernetes manifests
 docker/         sandbox image
@@ -81,7 +88,8 @@ make serve                              # http://127.0.0.1:8000/ui
 | `make storage` | 部署 PostgreSQL 與 RustFS；`.env` 中沒有密碼時自動產生 |
 | `make netpol` | 套用 NetworkPolicy |
 | `make init-users` | 建立 demo 帳號；重設密碼用 `scripts/py -m kubeagent.app init-users --reset` |
-| `make serve` | 啟動 API 與 UI |
+| `make serve` | 啟動 API 與 UI；Ctrl+C 立即結束 |
+| `make demo-reset` | 清空所有 Actor、任務、對話與 workspace，重新產生 demo 帳號（需先停止 serve） |
 | `make test` | unit、runtime、API 測試（runtime 與 API 需要 PostgreSQL） |
 | `make test-integration` | 對 kind cluster 的整合測試 |
 | `make lint` | ruff |
@@ -94,7 +102,7 @@ Python 指令都透過 `scripts/py` 執行：依序使用 `$PYTHON`、已啟用�
 | 檔案 | 是否提交 | 內容 |
 |---|---|---|
 | `config/kubeagent.yaml` | 是 | 模型選擇、步數與請求頻率上限、容量、timeout、storage port |
-| `config/prompts/system.md` | 是 | Agent 的 system prompt，每個任務開始時重新讀取 |
+| `config/prompts/` | 是 | Agent 的 system prompt 與任務紀錄範本，每個任務開始時重新讀取 |
 | `.env`（由 `.env.example` 複製） | 否 | API key、PostgreSQL 與 RustFS 密碼 |
 
 優先順序：環境變數 `KUBEAGENT_*` > `.env` > YAML > 程式預設值。切換模型時修改 `llm.use`：

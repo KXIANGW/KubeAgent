@@ -115,6 +115,7 @@ Demo 流程見 [demo.md](demo.md)。
 ## 清理
 
 ```bash
+make demo-reset                              # 只清 demo 資料（任務、對話、workspace），重新產生密碼
 make cluster-down                            # 刪除 cluster，保留 .local/storage 中的資料
 scripts/cleanup_cluster.sh --purge-storage   # 連同 PostgreSQL 與 RustFS 資料一起刪除
 ```

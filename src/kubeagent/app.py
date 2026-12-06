@@ -1,6 +1,7 @@
 """KubeAgent trusted application entry point.
 
     python -m kubeagent.app init-users   # create demo accounts (random passwords)
+    python -m kubeagent.app reset-demo --yes   # erase Actors/tasks/workspaces, new accounts
     python -m kubeagent.app serve        # API + UI on http://127.0.0.1:8000/ui
 
 The process holds platform credentials (PostgreSQL, RustFS, LLM key, kube context); none
@@ -13,9 +14,10 @@ import argparse
 import logging
 import os
 import secrets
+import signal
 import stat
 import sys
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
 
 from kubeagent.config import Settings, project_settings
@@ -68,6 +70,55 @@ def init_users(settings: Settings, *, reset: bool = False) -> None:
         print("demo users already exist (use --reset to issue new passwords)")
 
 
+def server_running(host: str = "127.0.0.1", port: int = 8000) -> bool:
+    import socket
+
+    with socket.socket() as sock:
+        sock.settimeout(0.5)
+        return sock.connect_ex((host, port)) == 0
+
+
+def reset_demo(settings: Settings) -> None:
+    """Erase all demo state: sandbox Pods, database tables, workspace archives.
+
+    Only the project's sandbox namespace, application database and bucket are touched;
+    the cluster, storage deployment and .env stay. New demo accounts (new passwords) are
+    created afterwards, so every Actor starts again from the seed project.
+    """
+    import time
+
+    import psycopg
+
+    from kubeagent.checkpoint.manager import ObjectStore
+    from kubeagent.runtime.pods import RealKube
+
+    if server_running():
+        raise SystemExit("stop `make serve` first (something is listening on 127.0.0.1:8000)")
+    kube = RealKube(settings)
+    pods = kube.list_managed_pods()
+    for pod in pods:
+        kube.delete_pod(pod.name, pod.uid)
+    deadline = time.monotonic() + 120
+    while kube.list_managed_pods():
+        if time.monotonic() > deadline:
+            raise SystemExit("sandbox Pods still terminating after 120 s; run reset-demo again")
+        time.sleep(1)
+    print(f"deleted {len(pods)} sandbox Pod(s) in {settings.sandbox_namespace}")
+    with psycopg.connect(settings.database_url.get_secret_value(), autocommit=True) as conn:
+        conn.execute("DROP SCHEMA public CASCADE")
+        conn.execute("CREATE SCHEMA public")
+    print(f"cleared database {settings.postgres_db}")
+    store = ObjectStore(settings)
+    store.ensure_bucket()
+    removed = 0
+    for page in store.client.get_paginator("list_objects_v2").paginate(Bucket=store.bucket):
+        for obj in page.get("Contents", []):
+            store.client.delete_object(Bucket=store.bucket, Key=obj["Key"])
+            removed += 1
+    print(f"deleted {removed} workspace archive(s) from bucket {store.bucket}")
+    init_users(settings, reset=True)
+
+
 def build_runtime(settings: Settings):
     from kubeagent.agent.models import model_factory
     from kubeagent.agent.runner import AgentRunner
@@ -99,20 +150,48 @@ def serve(settings: Settings, host: str, port: int) -> None:
 
     from kubeagent.api.app import create_app
 
-    ctl, mgr, service = build_runtime(settings)
+    ctl, _mgr, service = build_runtime(settings)
 
     @asynccontextmanager
     async def lifespan(_app):
         ctl.start()
-        try:
-            yield
-        finally:
-            ctl.stop()
-            mgr.close()
+        yield
 
+    class _Server(uvicorn.Server):
+        @contextmanager
+        def capture_signals(self):  # Ctrl+C / SIGTERM are handled by _exit_now
+            yield
+
+    log = logging.getLogger(__name__)
+
+    def on_signal(signum: int, _frame: object) -> None:
+        _exit_now(ctl, log, signal.Signals(signum).name)
+
+    signal.signal(signal.SIGINT, on_signal)
+    signal.signal(signal.SIGTERM, on_signal)
     app = create_app(service, lifespan=lifespan)
-    logging.getLogger(__name__).info("KubeAgent UI on http://%s:%s/ui", host, port)
-    uvicorn.run(app, host=host, port=port, log_level="info")
+    log.info("KubeAgent UI on http://%s:%s/ui (Ctrl+C to stop)", host, port)
+    _Server(uvicorn.Config(app, host=host, port=port, log_level="info")).run()
+
+
+def _exit_now(ctl, log: logging.Logger, reason: str) -> None:
+    """Stop immediately, without waiting for browser streams or running agent tasks.
+
+    Nothing is lost that is needed to continue: every committed state is in PostgreSQL and
+    RustFS. On the next start, startup_reconcile bumps the epoch of each Actor that held a
+    worker, deletes its Pod and re-queues its task, which resumes from the last committed
+    recovery point.
+    """
+    running = len(ctl.busy_actors())
+    if running:
+        log.info("%s: stopping with %d running task(s); they resume from their last "
+                 "recovery point on the next start", reason, running)
+    log.info("KubeAgent stopped")
+    for handler in logging.getLogger().handlers:
+        handler.flush()
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(0)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -121,6 +200,8 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="cmd", required=True)
     init = sub.add_parser("init-users")
     init.add_argument("--reset", action="store_true")
+    reset = sub.add_parser("reset-demo", help="erase all Actors, tasks and workspaces")
+    reset.add_argument("--yes", action="store_true", help="confirm")
     srv = sub.add_parser("serve")
     srv.add_argument("--host", default="127.0.0.1")
     srv.add_argument("--port", type=int, default=8000)
@@ -133,6 +214,12 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     if args.cmd == "init-users":
         init_users(settings, reset=args.reset)
+    elif args.cmd == "reset-demo":
+        if not args.yes:
+            print("reset-demo deletes every Actor, task, conversation and workspace "
+                  "and issues new passwords; re-run with --yes", file=sys.stderr)
+            return 2
+        reset_demo(settings)
     else:
         serve(settings, args.host, args.port)
     return 0
