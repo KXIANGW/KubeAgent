@@ -248,7 +248,7 @@ P4、P5、P6 刻意分成各自可測的主要方向，以符合階段性 commit
 ## P8 — Optional (only if all core functions pass)
 
 每個延伸方向單獨驗收、單獨 commit：
-- Warm Pool（`feat: add clean sandbox warm pool`）：不得跨 Actor 重用 dirty pod；warm capacity 計入上限；比較 cold startup。
+- Worker 執行容量延伸。核心與 Demo 驗收穩定後，依[後續設計與採納條件](WORKER_OPTIMIZATION.md)評估預建乾淨 Pod 或常駐 Worker＋獨立 Actor sandbox。Warm Pool 若驗收通過，提交 `feat: add clean sandbox warm pool`。
 - Dynamic autoscaling（`feat: scale sandbox capacity from queue demand`）：仍遵守最多 3 slots。
 - GitHub Actions / GHCR（`feat: add automated cluster integration tests`）：公開/私有 registry credentials 僅用 Secrets；不 push 未授權變更。
 - Skaffold（`feat: add local container development workflow`）：不能影響 MVP 手動部署方式。

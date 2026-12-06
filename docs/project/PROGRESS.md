@@ -41,6 +41,7 @@ Valid status: NOT STARTED / IN PROGRESS / BLOCKED / VERIFIED / DEFERRED. VERIFIE
 | 5/3 capacity integration | VERIFIED | `tests/integration/test_capacity_5_3.py`：5 actors/3 slots 真 gVisor，max 3 Pods、嚴格 FIFO、5/5 成功 |
 | Expanded experiment matrix（50 MiB、重複矩陣、OOM） | DEFERRED | — |
 | Full scheduler/restart/orphan/failure injection suite | DEFERRED | — |
+| Worker 執行容量延伸 | DEFERRED | [預建乾淨 Pod、常駐 Worker＋獨立 Actor sandbox](../design/WORKER_OPTIMIZATION.md)已記錄採納條件與驗收方式，待主要功能及 Demo 驗收穩定後評估 |
 | P8 optional tooling | DEFERRED | — |
 
 ## Session log
