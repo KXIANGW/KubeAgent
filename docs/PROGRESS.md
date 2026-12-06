@@ -5,15 +5,15 @@
 ## Current state
 
 - Demo target: 2026-12-10（Asia/Taipei，確切時段未確認）；建議 12/09 feature freeze。
-- Core status: **CORE MVP VERIFIED with deterministic scripted agent（P0–P7）**；P5b priority enhancement VERIFIED；live LLM demo BLOCKED（無 credential）。；priority enhancement: DEFERRED until core ready.
+- Core status: **CORE MVP VERIFIED（P0–P7）**；P5b priority enhancement VERIFIED；live LLM（Gemini `gemini-3.5-flash-lite`）bugfix 已實測 1 次成功。
 - Checkpoint backend: 尚未選定（優先 exact-ID PostgresSaver，60 分鐘 PoC 失敗採核准 JSONB）。
-- Current milestone: **Core + P5b 完成；剩餘為 DEFERRED 強化項與 live LLM（待 credential）**
+- Current milestone: **Core + P5b + live LLM 完成；剩餘為 DEFERRED 強化項**
 - Actual Git branch / last commit: `main`；以 `git log -1` 取得
 - Environment: 整合主機 `kk-linux`（Ubuntu 24.04.3, kernel 7.0.0-44-generic, x86_64, 20 CPU, 31 GiB RAM, ~196 GiB free）；user `kk` 屬 `docker` group，無 passwordless sudo
 - Docker / kind / gVisor: Docker 28.5.1；kind v0.33.0 cluster `kubeagent`（node `kindest/node:v1.37.0@sha256:a1ed56cf…`, containerd 2.3.4, kindnetd v20260820）；gVisor `release-20261130.0` bundle（sha512 `8550a08e…4aaf`）以 extraMounts 掛載於兩 worker，RuntimeClass `gvisor`→handler `runsc` 實測可用
-- LLM provider / credential: adapter `anthropic`（langchain-anthropic, default model `claude-opus-5-5`）已實作；主機上無 ANTHROPIC_API_KEY / `ant` 登入 → live LLM demo BLOCKED（需使用者提供 credential）。本機 Ollama 只有 `llama3.2:1b`（CPU），不適合作為 tool-calling demo。
+- LLM provider / credential: 模型由 `config/kubeagent.yaml` `llm.use` 選擇（預設 `gemini-3.5-flash-lite`，Gemini API free tier，langchain-google-genai）；key 在 git-ignored `.env`（`KUBEAGENT_GOOGLE_API_KEY`）。anthropic adapter 保留（`claude-opus-5-5`，需 `KUBEAGENT_ANTHROPIC_API_KEY`，未實測）。
 - Blocking issue: 無。inotify 已由使用者調整為 512 / 524288（2026-12-06 驗證）
-- Next action: 使用者提供 LLM credential 後執行 live bugfix demo；有時間再做 50 MiB、重複實驗、OOM 矩陣、in-cluster app 部署。
+- Next action: 12/09 前完整排練 docs/DEMO.md（含 live bugfix）；有時間再做 50 MiB、重複實驗、OOM 矩陣、in-cluster app 部署。
 
 ## Milestone tracker
 
@@ -22,7 +22,7 @@
 | P0 Scaffold/preflight | VERIFIED | `uv sync` OK; `uv run pytest -q` 33 passed; `ruff check` clean; `make preflight` exit 0 on kk-linux (WARN INOTIFY_LOW) | docs: `add: project design and agent instructions`; scaffold: `add: project scaffold and development docs` |
 | P1 Environment | VERIFIED | `uv run pytest tests/integration` 10 passed（3 Ready nodes、gVisor on both workers + runc baseline、hardening、PG/RustFS persistence、kindnet NetworkPolicy deny + positive controls、binary tar cross-node round trip） | `feat: set up local cluster and sandbox runtime` |
 | P2 Actor runtime | VERIFIED | `tests/runtime` 19 passed（FakeKube + 真實 PG）；`tests/integration/test_p2_runtime.py` 真實 kind 3 actors/2 slots 通過；全套 87 passed | `feat: implement actor lifecycle and worker allocation` |
-| P3 Coding agent/tools | VERIFIED (deterministic) / live LLM BLOCKED | `tests/integration/test_p3_agent.py` 3 passed（scripted bugfix trace 實際在 gVisor sandbox 執行 pytest 由 2 failed→4 passed；security probe trace）；unit policy/tools 全過；全套 156 passed | `feat: integrate coding agent and sandbox tools` |
+| P3 Coding agent/tools | VERIFIED（deterministic + live Gemini 1 次） | `tests/integration/test_p3_agent.py` 3 passed（scripted bugfix trace 實際在 gVisor sandbox 執行 pytest 由 2 failed→4 passed；security probe trace）；unit policy/tools 全過；全套 156 passed | `feat: integrate coding agent and sandbox tools` |
 | P4a Checkpoint consistency | VERIFIED（Plan A：PostgresSaver exact checkpoint ID） | `tests/runtime/test_checkpoint_manager.py` 8 passed；`tests/integration/test_p4a_recovery.py` 2 passed（每個 tool step 配對 RP；step 3 後刪 Pod → 新 Pod 從 RP3 恢復，只執行 call_4/5）；全套 166 passed | `feat: add workflow and workspace recovery points` |
 | P4b Suspend/resume | VERIFIED | `tests/runtime/test_idle_suspend.py` 5 passed；`tests/integration/test_p4b_suspend_resume.py`（正式 60 s）1 passed：idle→suspend 61.5 s、90 s tool 未被回收、resume 新 Pod UID + 保留程式碼/對話；全套 172 passed | `feat: implement actor suspend and resume` |
 | P5a Pod Recovery (core) | VERIFIED | `tests/runtime/test_pod_monitor.py` 7 passed；`tests/integration/test_p5a_pod_recovery.py` 2 次實測：detect 0.067/0.083 s（watch）、新 worker ready 2.27/2.28 s、task 完成 23.98/23.90 s（含重跑 20 s 未提交步驟）；全套 181 passed | `feat: recover actors after sandbox pod failures` |
@@ -215,6 +215,25 @@ Valid status: NOT STARTED / IN PROGRESS / BLOCKED / VERIFIED / DEFERRED. VERIFIE
 - Changes: `tests/integration/test_capacity_5_3.py`（idle timeout 5 s 僅為縮短測試時間；60 s 預設已由 P4b 驗證）。
 - Verification: `uv run pytest tests/integration/test_capacity_5_3.py -s` → 1 passed（15.7 s）：`CAPACITY_5_3 max_pods=3 queue_wait_s={user1: 0.02, user2: 0.03, user3: 0.03, user4: 8.71, user5: 9.21}`；ALLOCATION_RESERVED 順序 = 提交順序（FIFO）；user4/5 等到前三位 idle 釋放後才配置；5/5 SUCCEEDED；測試後 namespace 無殘留 Pod。
 - 未完成：50 MiB workspace、重複實驗矩陣、OOM 矩陣仍 DEFERRED。
+
+### 2026-12-06 — Project config (YAML + .env) and Gemini provider — Claude Code
+
+- Goal: 依使用者指示，以可替換的 YAML 選擇模型（預設 gemini-3.5-flash-lite），並把原本只存在本機的設定/憑證改為 config 檔（多人協作換環境只需改值）。
+- Gemini free tier 調查（2026-12-06）：官方 rate-limit 頁不公開主要文字模型的免費 RPM/RPD（per project，於 AI Studio 查看；RPD 太平洋時間午夜重置）；pricing 頁顯示 3.5 Flash-Lite、3.1 Flash-Lite、3.8/3.6 Flash、4 Hydrogen、Gemma 4 有 free tier，4 Carbon/Neon、3.1 Pro Preview 無。以使用者 key 各送 1 次最小 function-calling 請求：3.5-flash-lite OK（1.7 s）、3.1-flash-lite OK、4-hydrogen OK（含 thinking tokens）、3.8-flash 503 overloaded、2.5-flash-lite 404（新用戶不可用）、2.5-flash 被路由到 3.5-flash-lite。
+- Changes:
+  - `config/kubeagent.yaml`（committed，無秘密）：`llm.use` 從 `llm.models`（gemini-flash-lite / gemini-3.1-flash-lite / gemini-flash / claude-opus / scripted）擇一；`max_tokens 4096`、`max_retries 2`、`requests_per_minute 10`（process-wide InMemoryRateLimiter，free tier 額度以 project 計）、`agent.max_steps 16`（≥ 最長 scripted trace 14 步）、capacity、timeouts、storage host ports。
+  - `.env`（git-ignored, 0600；範本 `.env.example`）：`KUBEAGENT_GOOGLE_API_KEY`、`KUBEAGENT_ANTHROPIC_API_KEY`、`KUBEAGENT_POSTGRES_PASSWORD`、`KUBEAGENT_S3_ACCESS_KEY/SECRET_KEY`。
+  - `kubeagent.config`：優先序 overrides > env > `.env` > YAML > defaults；YAML 未知 key、YAML 內放秘密皆拒絕；`database_url`/`s3_endpoint` 由 host/port/password 推導；per-provider key；`secret_values()` 供輸出遮罩；CLI `ensure-secrets`（建立/補齊 `.env`，沿用舊 `.local/secrets` 值以免既有 PG 資料失效）、`shell [--secrets]`（scripts 讀同一份設定）、`show`。`KUBEAGENT_CONFIG_FILE` 可指定個人 YAML。
+  - scripts：`common.sh` 由 loader 取得 cluster/ports/bucket/image；`deploy_storage.sh` 從 `.env` 建 K8s Secret（process substitution，不落地），不再產生 `.local/secrets/{postgres_password,s3_*,kubeagent.env}`；app/tests/experiments 改用 `project_settings()`（tests/experiments 強制 `llm_provider=scripted`，測試不打 live API）。
+  - `models.py`：`google` provider（ChatGoogleGenerativeAI）；live provider 下 `[trace:<name>]` prompt 仍走 scripted（`llm.scripted_traces`），每次執行發 `AGENT_MODEL` event 標示實際模型；缺 key 時清楚報錯。
+  - `graph.py` SYSTEM_PROMPT：回報前須在本任務實際跑測試、只依本任務工具結果宣稱修改（因下列幻覺觀察而加）。
+  - `tests/runtime/test_idle_suspend.py`：`ACTOR_FENCED` 改 wait_for（既有 race：負載高時偶發失敗，與本次修改無關；修改前後單獨各跑 5 次皆通過）。
+- 遷移：`ensure-secrets` 將既有 PG/S3 值搬入 `.env`，驗證推導出的 DB URL/S3 值與舊 `kubeagent.env` 完全相同；`make storage` 重套後 postgres-auth secret hash 不變；舊 `.local/secrets` 中重複的檔案已刪除（`demo-users.txt` 為產生的登入資訊輸出，保留）。
+- Live Gemini 實測（共使用約 20 次請求，含探測）：
+  - 全新含 bug 工作區（臨時 DB/bucket）：`AGENT_MODEL google/gemini-3.5-flash-lite` → run_tests 失敗 → list_files → read calc.py → read tests → write_file calc.py → run_tests SUCCESS → git diff（policy 允許但 exit 129）；SUCCEEDED，8 LLM steps，51.2 s（含 10 rpm 節流）；獨立 kubectl exec 驗證 calc.py 已改為 `/ len(values)`、pytest 4 passed。
+  - 觀察到的問題：已修好的工作區（user1 demo DB）上模型未呼叫寫檔即回覆「已修正」——來源是同一 Actor 對話歷史中先前 scripted 任務的修正。加 prompt 規則後重測：先跑 run_tests 確認通過再回覆（2 steps）；但仍會把歷史中的修正說成自己的。結論：tool log 才是證據，reply 文字不可單獨作為證明。
+- Verification: `tests/unit tests/runtime tests/api` 連續 3 次 186 passed；`tests/unit/test_project_config.py` 11 passed；`tests/integration/test_p6b_security.py` passed（先前因 YAML max_steps=12 < security-suite 14 步而失敗，已改 16 並加 guard test）；全套 `uv run pytest -q` → **208 passed**（420 s），結束後 sandbox namespace 無殘留 Pod。
+- 未完成 / 風險：free tier 實際 RPM/RPD 需使用者在 AI Studio 確認；free tier 內容可能被 Google 用於改善產品（只用內建 demo 專案）；gemini-3.8-flash 當日 503；anthropic adapter 未實測；key 曾貼在對話中，Demo 後建議輪替。
 
 ## Session log template (append actual entries)
 

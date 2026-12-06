@@ -17,12 +17,11 @@ import pytest
 from kubeagent.agent.models import model_factory
 from kubeagent.agent.runner import AgentRunner
 from kubeagent.checkpoint.manager import CheckpointManager, ObjectStore
-from kubeagent.config import load_settings
 from kubeagent.db.database import Database
 from kubeagent.runtime.controller import RuntimeController
 from kubeagent.runtime.kube_exec import kubectl_exec
 from kubeagent.runtime.pods import RealKube
-from tests.conftest import ENV_FILE
+from tests.conftest import project_test_settings
 from tests.integration.k8s import CONTEXT, REPO, SANDBOX_NS, create_pod, delete_pod, kjson
 from tests.runtime.helpers import wait_for
 
@@ -32,7 +31,7 @@ CANARY_DIR = REPO / ".local/canary"
 
 @pytest.fixture
 def stack(pg_url):
-    settings = load_settings(env_file=str(ENV_FILE), actor_count=2, sandbox_slots=2,
+    settings = project_test_settings(actor_count=2, sandbox_slots=2,
                              tool_timeout_seconds=25,
                              s3_bucket=f"kubeagent-t-{secrets.token_hex(4)}")
     db = Database(pg_url, max_size=20)
@@ -140,7 +139,7 @@ def test_security_suite(stack):
     finally:
         listener.kill()
     task = ctl.get_task(t_a)
-    assert task["status"] == "SUCCEEDED", task
+    assert task["status"] == "SUCCEEDED", (task.get("error"), task.get("result"))
     calls = {e["payload"]["call_id"]: e["payload"] for e in ctl.list_events(task_id=t_a,
                                                                               limit=500)
              if e["event_type"] == "TOOL_CALL"}

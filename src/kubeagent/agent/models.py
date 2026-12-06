@@ -230,36 +230,78 @@ def trace_params(prompt: str) -> dict[str, str]:
     return dict(_TRACE_PARAM.findall(prompt))
 
 
+_RATE_LIMITERS: dict[float, Any] = {}
+
+
+def _rate_limiter(settings: Settings) -> Any:
+    """One process-wide limiter per rate: free-tier quotas are per project, so all
+    Actors share it instead of each bursting on its own."""
+    rpm = settings.llm_requests_per_minute
+    if rpm <= 0:
+        return None
+    if rpm not in _RATE_LIMITERS:
+        from langchain_core.rate_limiters import InMemoryRateLimiter
+
+        _RATE_LIMITERS[rpm] = InMemoryRateLimiter(requests_per_second=rpm / 60.0,
+                                                  check_every_n_seconds=0.1,
+                                                  max_bucket_size=1)
+    return _RATE_LIMITERS[rpm]
+
+
+def _require_key(settings: Settings) -> str:
+    key = settings.llm_api_key()
+    if key is None:
+        raise ValueError(f"KUBEAGENT_{settings.llm_provider.upper()}_API_KEY is not set "
+                         "(put it in .env; see .env.example)")
+    return key.get_secret_value()
+
+
 def make_chat_model(settings: Settings, *, trace: str | None = None,
                     params: dict[str, str] | None = None) -> BaseChatModel:
     """Build the configured chat model. API keys stay in the trusted service."""
     provider = settings.llm_provider
-    if provider == "scripted":
+    if provider == "scripted" or trace is not None:
         name = trace or settings.llm_trace
         turns = TRACES[name](**params) if params and name == "security-suite" \
             else TRACES[name]()
         return ScriptedChatModel(turns=turns)
+    if provider == "google":
+        from langchain_google_genai import ChatGoogleGenerativeAI
+
+        return ChatGoogleGenerativeAI(
+            model=settings.llm_model, google_api_key=_require_key(settings),
+            max_output_tokens=settings.llm_max_tokens, timeout=settings.llm_timeout_seconds,
+            max_retries=settings.llm_max_retries, rate_limiter=_rate_limiter(settings))
     if provider == "anthropic":
         from langchain_anthropic import ChatAnthropic
 
-        key = settings.llm_api_key.get_secret_value() if settings.llm_api_key else None
-        kwargs: dict[str, Any] = {"model": settings.llm_model,
-                                  "max_tokens": settings.llm_max_tokens,
-                                  "timeout": settings.llm_timeout_seconds,
-                                  "max_retries": 2}
-        if key:
-            kwargs["api_key"] = key
-        return ChatAnthropic(**kwargs)
+        return ChatAnthropic(
+            model=settings.llm_model, api_key=_require_key(settings),
+            max_tokens=settings.llm_max_tokens, timeout=settings.llm_timeout_seconds,
+            max_retries=settings.llm_max_retries, rate_limiter=_rate_limiter(settings))
     raise ValueError(f"unsupported LLM provider {provider!r}; install its LangChain "
                      "adapter and extend make_chat_model")
 
 
 def model_factory(settings: Settings) -> Callable[[Any], BaseChatModel]:
-    """Per-task model factory; the scripted provider honours ``[trace:<name>]``."""
+    """Per-task model factory.
+
+    ``[trace:<name>]`` prompts run the deterministic scripted model (scripted provider,
+    or any provider when ``llm_scripted_traces`` is on); everything else uses the
+    configured live model. Each run records which one in an ``AGENT_MODEL`` event so a
+    scripted demo is never presented as a live LLM.
+    """
     def build(ctx: Any) -> BaseChatModel:
-        if settings.llm_provider == "scripted":
-            return make_chat_model(settings,
-                                   trace=trace_for_prompt(ctx.prompt, settings.llm_trace),
-                                   params=trace_params(ctx.prompt))
-        return make_chat_model(settings)
+        marked = _TRACE_MARKER.search(ctx.prompt) is not None
+        if settings.llm_provider == "scripted" or (marked and settings.llm_scripted_traces):
+            trace = trace_for_prompt(ctx.prompt, settings.llm_trace)
+            info = {"provider": "scripted", "model": f"trace:{trace}"}
+            model = make_chat_model(settings, trace=trace, params=trace_params(ctx.prompt))
+        else:
+            info = {"provider": settings.llm_provider, "model": settings.llm_model}
+            model = make_chat_model(settings)
+        emit = getattr(ctx, "emit", None)
+        if emit is not None:
+            emit("AGENT_MODEL", info)
+        return model
     return build

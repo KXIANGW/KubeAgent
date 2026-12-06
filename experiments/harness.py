@@ -24,20 +24,20 @@ import psycopg
 from kubeagent.agent.models import model_factory
 from kubeagent.agent.runner import AgentRunner, SeedLifecycle
 from kubeagent.checkpoint.manager import CheckpointManager, ObjectStore
-from kubeagent.config import Settings, load_settings
+from kubeagent.config import Settings, project_settings
 from kubeagent.db.database import Database
 from kubeagent.runtime.controller import RuntimeController
 from kubeagent.runtime.pods import RealKube
 
 REPO = Path(__file__).resolve().parents[1]
-ENV_FILE = REPO / ".local/secrets/kubeagent.env"
 RESULTS = REPO / "experiments/results"
 CONTEXT = "kind-kubeagent"
 SANDBOX_NS = "kubeagent-sandbox"
 
 
 def base_settings(**overrides: Any) -> Settings:
-    return load_settings(env_file=str(ENV_FILE), **overrides)
+    """Project config (YAML + .env) with the deterministic scripted agent."""
+    return project_settings(**{"llm_provider": "scripted", **overrides})
 
 
 @contextlib.contextmanager

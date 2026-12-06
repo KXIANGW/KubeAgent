@@ -11,8 +11,11 @@ watch -n1 kubectl --context kind-kubeagent -n kubeagent-sandbox get pods -o wide
 ```
 
 Everything the UI shows comes from the durable event log; the scripted provider replays a
-fixed tool-call trace but every tool really runs in the sandbox. With a live LLM configured
-(`KUBEAGENT_LLM_PROVIDER=anthropic`), type the prompts without the `[trace:...]` marker.
+fixed tool-call trace but every tool really runs in the sandbox. Prompts without the marker
+use the live model selected in `config/kubeagent.yaml` (default `gemini-3.5-flash-lite`; key
+in `.env`); the `AGENT_MODEL` event shows which one ran. Live bugfix demo: a user whose
+workspace still has the seed bug types `The tests in this project fail. Find the bug, fix it,
+and make sure all tests pass.` (verified once: 8 LLM calls, about 50 s at 10 requests/min).
 
 | # | Demo | What to do | What to point at | Automated evidence |
 |---|---|---|---|---|

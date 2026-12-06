@@ -3,20 +3,21 @@
 from __future__ import annotations
 
 import secrets
-from pathlib import Path
 
 import psycopg
 import pytest
 
-from kubeagent.config import load_settings
+from kubeagent.config import Settings, project_settings
 
-ENV_FILE = Path(__file__).resolve().parents[1] / ".local/secrets/kubeagent.env"
+
+def project_test_settings(**overrides: object) -> Settings:
+    """This checkout's config (YAML + .env) with the deterministic scripted agent:
+    tests never call a live LLM, whatever model config/kubeagent.yaml selects."""
+    return project_settings(**{"llm_provider": "scripted", **overrides})
 
 
 def _admin_url() -> str | None:
-    if not ENV_FILE.exists():
-        return None
-    settings = load_settings(env_file=str(ENV_FILE))
+    settings = project_test_settings()
     return settings.database_url.get_secret_value() if settings.database_url else None
 
 

@@ -16,12 +16,11 @@ import pytest
 from kubeagent.agent.models import FIXED_CALC, model_factory
 from kubeagent.agent.runner import AgentRunner
 from kubeagent.checkpoint.manager import CheckpointManager, ObjectStore
-from kubeagent.config import load_settings
 from kubeagent.db.database import Database
 from kubeagent.runtime.controller import RuntimeController
 from kubeagent.runtime.kube_exec import kubectl_exec
 from kubeagent.runtime.pods import RealKube
-from tests.conftest import ENV_FILE
+from tests.conftest import project_test_settings
 from tests.integration.k8s import CONTEXT, REPO, SANDBOX_NS, kjson
 from tests.runtime.helpers import wait_for
 
@@ -52,7 +51,7 @@ def node_ready(node: str) -> bool:
 
 @pytest.fixture
 def stack(pg_url):
-    settings = load_settings(env_file=str(ENV_FILE), actor_count=1, sandbox_slots=2,
+    settings = project_test_settings(actor_count=1, sandbox_slots=2,
                              s3_bucket=f"kubeagent-t-{secrets.token_hex(4)}")
     db = Database(pg_url, max_size=20)
     store = ObjectStore(settings)

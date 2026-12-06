@@ -126,5 +126,6 @@ def test_snapshot_failure_is_not_reported_as_suspended(make):
     run_to_idle(ctl, 1)
     wait_for(lambda: events(ctl, "SUSPEND_CHECKPOINT_FAILED", "actor-user1"), timeout=10)
     assert not events(ctl, "ACTOR_SUSPENDED", "actor-user1")
-    assert events(ctl, "ACTOR_FENCED", "actor-user1")  # handled by the recovery path
+    # Handled by the recovery path (a separate transaction right after the failure).
+    wait_for(lambda: events(ctl, "ACTOR_FENCED", "actor-user1"), timeout=10)
     wait_for(lambda: status(ctl, 1) in ("SUSPENDED", "QUEUED", "RECOVERING"), timeout=10)

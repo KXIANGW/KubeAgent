@@ -1,0 +1,55 @@
+# KubeAgent shared project configuration (committed). NO SECRETS HERE:
+# API keys and storage passwords go in .env (copy .env.example; git-ignored).
+#
+# Precedence (highest first): KUBEAGENT_* environment variables > .env > this file >
+# code defaults. A teammate can point KUBEAGENT_CONFIG_FILE at a personal copy instead
+# of editing this file. Unknown keys are rejected. Hard limits (5 Actors / 3 slots /
+# 1 task per Actor) are enforced in code and cannot be raised here.
+# Inspect the effective values: uv run python -m kubeagent.config show
+
+llm:
+  # Choose the model by changing `use` to one of the names under `models`.
+  use: gemini-flash-lite
+  models:
+    gemini-flash-lite:          # default: free tier, tool calling verified 2026-12-06
+      provider: google
+      model: gemini-3.5-flash-lite
+    gemini-3.1-flash-lite:      # free tier fallback, tool calling verified 2026-12-06
+      provider: google
+      model: gemini-3.1-flash-lite
+    gemini-flash:               # free tier, stronger; returned 503 (overloaded) on 2026-12-06
+      provider: google
+      model: gemini-3.8-flash
+    claude-opus:                # paid; needs KUBEAGENT_ANTHROPIC_API_KEY
+      provider: anthropic
+      model: claude-opus-5-5
+      max_tokens: 16000
+    scripted:                   # deterministic traces, no key, no network
+      provider: scripted
+  max_tokens: 4096              # output cap per LLM call
+  timeout_seconds: 120
+  max_retries: 2                # on 429/503, with backoff
+  requests_per_minute: 10       # client-side throttle for all Actors together (0 = off)
+  scripted_traces: true         # "[trace:<name>]" prompts use the scripted model
+
+agent:
+  max_steps: 16                 # LLM steps per task: bounds live calls; >= longest scripted trace (14)
+
+actor:
+  count: 3                      # default 3, max 5
+
+sandbox:
+  slots: 2                      # default 2, max 3
+  runtime: gvisor               # gvisor (target) | runc (baseline only)
+
+idle_timeout_seconds: 60
+tool_timeout_seconds: 60
+
+# Host-side ports of the in-cluster storage (kind port mappings, loopback only).
+# Change if they clash on your machine, then recreate the cluster (make cluster-down
+# cluster-up storage).
+postgres:
+  port: 15432
+s3:
+  port: 19000
+  bucket: kubeagent-workspaces

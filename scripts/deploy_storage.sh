@@ -1,30 +1,21 @@
 #!/usr/bin/env bash
-# Generate local-only credentials (git-ignored) and deploy PostgreSQL + RustFS.
+# Deploy PostgreSQL + RustFS with the storage credentials from the git-ignored .env
+# (generated there on first use; see .env.example).
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 require_project_context
 
-umask 077
-mkdir -p "${SECRETS_DIR}"
-gen() { [[ -s "$1" ]] || python3 -c "import secrets;print(secrets.token_urlsafe($2),end='')" > "$1"; }
-gen "${SECRETS_DIR}/postgres_password" 24
-gen "${SECRETS_DIR}/s3_access_key" 12
-gen "${SECRETS_DIR}/s3_secret_key" 30
+(cd "${REPO_ROOT}" && uv run --quiet python -m kubeagent.config ensure-secrets)
+eval "$(cd "${REPO_ROOT}" && uv run --quiet python -m kubeagent.config shell --secrets)"
 
+# Secrets go to the API server via stdin (not argv, not files on disk).
 kctl -n kubeagent-storage create secret generic postgres-auth \
-  --from-file=password="${SECRETS_DIR}/postgres_password" --dry-run=client -o yaml | kctl apply -f -
+  --from-env-file=<(printf 'password=%s\n' "${POSTGRES_PASSWORD}") \
+  --dry-run=client -o yaml | kctl apply -f -
 kctl -n kubeagent-storage create secret generic rustfs-auth \
-  --from-file=access-key="${SECRETS_DIR}/s3_access_key" \
-  --from-file=secret-key="${SECRETS_DIR}/s3_secret_key" --dry-run=client -o yaml | kctl apply -f -
-
-# Host-side env for the trusted application during development (loopback ports only).
-cat > "${SECRETS_DIR}/kubeagent.env" <<ENV
-KUBEAGENT_DATABASE_URL=postgresql://kubeagent:$(cat "${SECRETS_DIR}/postgres_password")@127.0.0.1:${PG_HOST_PORT}/kubeagent
-KUBEAGENT_S3_ENDPOINT=http://127.0.0.1:${S3_HOST_PORT}
-KUBEAGENT_S3_ACCESS_KEY=$(cat "${SECRETS_DIR}/s3_access_key")
-KUBEAGENT_S3_SECRET_KEY=$(cat "${SECRETS_DIR}/s3_secret_key")
-KUBEAGENT_S3_BUCKET=kubeagent-workspaces
-ENV
+  --from-env-file=<(printf 'access-key=%s\nsecret-key=%s\n' "${S3_ACCESS_KEY}" "${S3_SECRET_KEY}") \
+  --dry-run=client -o yaml | kctl apply -f -
+unset POSTGRES_PASSWORD S3_ACCESS_KEY S3_SECRET_KEY
 
 for img in postgres:17.12-alpine rustfs/rustfs:1.0.7; do
   kind load docker-image "${img}" --name "${CLUSTER_NAME}" --nodes "${CLUSTER_NAME}-control-plane" >/dev/null

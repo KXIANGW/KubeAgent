@@ -10,11 +10,10 @@ import pytest
 from kubeagent.agent.models import model_factory
 from kubeagent.agent.runner import AgentRunner
 from kubeagent.checkpoint.manager import CheckpointManager, ObjectStore
-from kubeagent.config import load_settings
 from kubeagent.db.database import Database
 from kubeagent.runtime.controller import RuntimeController
 from kubeagent.runtime.pods import RealKube
-from tests.conftest import ENV_FILE
+from tests.conftest import project_test_settings
 from tests.integration.k8s import CONTEXT, REPO, SANDBOX_NS
 from tests.runtime.helpers import wait_for
 
@@ -23,7 +22,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.db]
 
 @pytest.fixture
 def stack(pg_url):
-    settings = load_settings(env_file=str(ENV_FILE), actor_count=2, sandbox_slots=2,
+    settings = project_test_settings(actor_count=2, sandbox_slots=2,
                              tool_timeout_seconds=150,
                              s3_bucket=f"kubeagent-t-{secrets.token_hex(4)}")
     assert settings.idle_timeout_seconds == 60  # the real deployment default

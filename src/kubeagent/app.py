@@ -18,18 +18,17 @@ import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from kubeagent.config import Settings, load_settings
+from kubeagent.config import Settings, project_settings
 
 REPO = Path(__file__).resolve().parents[2]
-SECRETS_ENV = REPO / ".local/secrets/kubeagent.env"
 DEMO_USERS_FILE = REPO / ".local/secrets/demo-users.txt"
 DEMO_USERS = [("user1", "Demo User 1"), ("user2", "Demo User 2"), ("user3", "Demo User 3"),
               ("user4", "Demo User 4"), ("user5", "Demo User 5")]
 
 
 def app_settings(**overrides: object) -> Settings:
-    files = tuple(str(p) for p in (REPO / ".env", SECRETS_ENV) if p.exists())
-    return load_settings(env_file=files or None, **overrides)
+    """config/kubeagent.yaml + .env + KUBEAGENT_* environment (see kubeagent.config)."""
+    return project_settings(**overrides)
 
 
 def init_users(settings: Settings, *, reset: bool = False) -> None:
@@ -83,10 +82,8 @@ def build_runtime(settings: Settings):
     store = ObjectStore(settings)
     store.ensure_bucket()
     mgr = CheckpointManager(settings, db, store, seed_dir=REPO / settings.seed_project)
-    secret_values = [s.get_secret_value() for s in (
-        settings.database_url, settings.s3_access_key, settings.s3_secret_key,
-        settings.llm_api_key) if s is not None]
-    runner = AgentRunner(model_factory(settings), recovery=mgr, secrets=secret_values)
+    runner = AgentRunner(model_factory(settings), recovery=mgr,
+                         secrets=settings.secret_values())
     ctl = RuntimeController(settings, db, RealKube(settings), runner, mgr)
     ctl.bootstrap()
     with db.tx() as conn:

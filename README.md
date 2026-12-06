@@ -6,8 +6,9 @@ phase plan: [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md); actual p
 verified evidence: [docs/PROGRESS.md](docs/PROGRESS.md). Agent rules: [AGENTS.md](AGENTS.md).
 
 > Status (2026-12-06): core MVP P0–P7 verified with the deterministic scripted agent on a
-> real kind + gVisor cluster, plus P5b (worker node pause recovery). A **live LLM demo has
-> not been run** (no API credential on the host). See docs/PROGRESS.md for evidence.
+> real kind + gVisor cluster, plus P5b (worker node pause recovery). A live bugfix with
+> Gemini (`gemini-3.5-flash-lite`, free tier) was verified once on a fresh workspace. See
+> docs/PROGRESS.md for evidence.
 
 ## What it does
 
@@ -53,7 +54,7 @@ switches clusters or contexts.
 ```bash
 make cluster-up        # kind cluster "kubeagent": 1 control-plane + 2 gVisor workers
 make sandbox-image     # build + kind load kubeagent-sandbox:0.1.0
-make storage           # PostgreSQL + RustFS on the control-plane (secrets in .local/secrets/)
+make storage           # PostgreSQL + RustFS on the control-plane (credentials in .env)
 make netpol            # default-deny sandbox + storage ingress policy
 make test-integration  # P1 acceptance tests (skipped if the cluster does not exist)
 make cluster-down      # delete only the kubeagent cluster; host-backed data is kept
@@ -65,10 +66,27 @@ required. All commands pass `--context kind-kubeagent` explicitly.
 
 ## Configuration
 
-All runtime parameters are in `src/kubeagent/config.py` and are read from `KUBEAGENT_*`
-environment variables (see `.env.example`, placeholders only). Hard limits are enforced in
-code: at most 5 Actors (default 3), at most 3 sandbox slots (default 2), and 1 task per Actor.
-The idle timeout defaults to 60 s. The kube context is pinned to `kind-kubeagent`.
+Configuration is split so that a teammate's checkout works after editing two files:
+
+| File | Committed | Holds |
+|---|---|---|
+| [`config/kubeagent.yaml`](config/kubeagent.yaml) | yes | shared, non-secret settings: **LLM model selection** (`llm.use`), step/rate budgets, capacity, timeouts, storage host ports |
+| `.env` (from [`.env.example`](.env.example)) | **no** (git-ignored, 0600) | per-developer secrets: `KUBEAGENT_GOOGLE_API_KEY`, `KUBEAGENT_ANTHROPIC_API_KEY`, storage passwords |
+
+Precedence: `KUBEAGENT_*` environment variables > `.env` > YAML > code defaults
+(`src/kubeagent/config.py`). `KUBEAGENT_CONFIG_FILE=/path/other.yaml` selects a personal YAML
+without editing the shared one. The loader rejects unknown keys and secrets placed in the YAML.
+Hard limits are enforced in code: at most 5 Actors (default 3), at most 3 sandbox slots
+(default 2), and 1 task per Actor. The kube context is pinned to `kind-kubeagent`.
+
+```bash
+cp .env.example .env && chmod 600 .env   # then paste your API key
+uv run python -m kubeagent.config show   # effective settings (secrets masked)
+```
+
+`make storage` fills empty storage passwords in `.env` (random) and creates the Kubernetes
+Secrets from them; the scripts read ports and names through the same loader
+(`python -m kubeagent.config shell`). Changing a storage port needs a cluster recreate.
 
 Never commit `.env`, kubeconfigs, credentials, workspace snapshots, or the `.local/` download
 directory. These paths are git-ignored.
@@ -81,11 +99,16 @@ make init-users    # 3 demo accounts; passwords in .local/secrets/demo-users.txt
 make serve         # http://127.0.0.1:8000/ui  (REST API on the same port)
 ```
 
-The default LLM provider is `scripted` (deterministic traces, no API key). To use Claude, put
-`KUBEAGENT_LLM_PROVIDER=anthropic` and `KUBEAGENT_LLM_API_KEY=...` (or `ANTHROPIC_API_KEY`) in
-a local `.env` (git-ignored; default model `claude-opus-5-5`). Credentials stay in the trusted
-app and are never passed to a sandbox. The five-demo script is in
-[docs/DEMO.md](docs/DEMO.md).
+The model is chosen in `config/kubeagent.yaml` (`llm.use`): the default is
+`gemini-3.5-flash-lite` (Gemini API free tier; key in `.env` as `KUBEAGENT_GOOGLE_API_KEY`);
+alternatives listed there are `gemini-3.1-flash-lite`, `gemini-3.8-flash`, `claude-opus-5-5`
+(`KUBEAGENT_ANTHROPIC_API_KEY`) and `scripted` (no key, no network). Usage is bounded by
+`agent.max_steps` (LLM calls per task) and a process-wide `llm.requests_per_minute` throttle.
+Prompts starting with `[trace:<name>]` still run the deterministic scripted model (used by
+the security and fault demos); every task records an `AGENT_MODEL` event naming the model
+that actually ran. Free-tier Gemini prompts may be used by Google to improve its products:
+only use the bundled demo project. Credentials stay in the trusted app and are never passed
+to a sandbox. The five-demo script is in [docs/DEMO.md](docs/DEMO.md).
 
 REST API (bearer token from `POST /auth/login`): `GET /actor/me`, `GET /actor/me/events`,
 `POST /actor/tasks` (202, or 409 when the Actor is busy), `GET /tasks/{id}`,
@@ -126,8 +149,11 @@ langgraph 1.2.25 + langgraph-checkpoint-postgres 3.2.1, FastAPI 0.165, Gradio 6.
 - Node failure is confirmed only from probe failures + a stale Node Lease with the API
   reachable (~27 s for a paused kind worker); arbitrary network partitions are not handled
   as HA. A force-deleted Pod object is treated as gone.
-- Not done / deferred: live LLM demo (needs a credential), 50 MiB / repeated
-  experiment matrices, OOM stress matrix, full controller-restart reconcile, per-Pod CPU/RAM metrics
+- Live LLM quality: `gemini-3.5-flash-lite` fixed the demo bug on a fresh workspace, but it
+  may restate earlier fixes from the Actor's conversation as its own; the tool-call log, not
+  the reply text, is the evidence. Free-tier quotas are per Google Cloud project and are
+  shown only in AI Studio.
+- Not done / deferred: 50 MiB / repeated experiment matrices, OOM stress matrix, full controller-restart reconcile, per-Pod CPU/RAM metrics
   (no metrics-server).
 
 ## Cleanup

@@ -16,11 +16,10 @@ import pytest
 from botocore.config import Config
 
 from kubeagent.checkpoint.archive import canonicalize_archive
-from kubeagent.config import load_settings
 from kubeagent.runtime.kube_exec import kubectl_exec
+from tests.conftest import project_test_settings
 from tests.integration.k8s import (
     CONTEXT,
-    REPO,
     SANDBOX_NS,
     create_pod,
     delete_pod,
@@ -30,14 +29,14 @@ from tests.integration.k8s import (
 )
 
 pytestmark = pytest.mark.integration
-ENV_FILE = REPO / ".local/secrets/kubeagent.env"
 
 
 @pytest.fixture(scope="module")
 def settings():
-    if not ENV_FILE.exists():
+    settings = project_test_settings()
+    if settings.database_url is None:
         pytest.skip("storage not deployed (scripts/deploy_storage.sh)")
-    return load_settings(env_file=str(ENV_FILE))
+    return settings
 
 
 @pytest.fixture(scope="module")
