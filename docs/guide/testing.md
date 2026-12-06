@@ -1,0 +1,40 @@
+# 測試與實驗
+
+## 測試分層
+
+| 目錄 | 依賴 | 內容 |
+|---|---|---|
+| `tests/unit` | 無 | 設定、指令政策、工具、模型、封存檔驗證、preflight |
+| `tests/runtime` | PostgreSQL | 用 FakeKube 測 controller：配置、suspend、故障偵測、recovery point |
+| `tests/api` | PostgreSQL | REST API、登入、權限 |
+| `tests/integration` | kind cluster + storage | 真實 gVisor sandbox：P1–P6 各階段驗收、5 Actor / 3 slot 容量、node pause |
+
+PostgreSQL 或 cluster 不存在時，相關測試會自動 skip。每個測試使用獨立的臨時 database 與 bucket，結束後刪除，不會影響 demo 資料。
+
+測試一律使用固定腳本的 agent，不會呼叫 live LLM，也不需要 API key。
+
+```bash
+make test               # unit + runtime + api
+make test-integration   # 需要 cluster，約 6 分鐘
+make test-all
+make lint
+scripts/py -m pytest -q tests/unit/test_policy.py -k rm   # 跑單一檔案或篩選
+```
+
+`tests/integration/test_p5b_node_pause.py` 會對 Pod 所在的 kind worker 執行 `docker pause`，並在 `finally` 中 unpause。執行前會核對 container label，只會 pause `kubeagent` cluster 的 worker。
+
+## 實驗
+
+每個實驗都會建立臨時 database 與 bucket，使用固定腳本的 agent、真實的 controller 與 gVisor，原始結果寫入 `experiments/results/<name>.json`。
+
+```bash
+scripts/py -m experiments.resource_efficiency   # always-on 3 slot vs 動態 2 slot
+scripts/py -m experiments.suspend_resume        # warm vs suspended，1 MiB / 10 MiB workspace
+scripts/py -m experiments.fault_recovery        # 從頭重跑 vs 從 recovery point 恢復
+scripts/py -m experiments.sandbox_overhead      # runc vs gVisor
+scripts/py -m experiments.report                # 產生圖表與 results/SUMMARY.md（需要 matplotlib）
+```
+
+實驗執行期間不要同時跑 `make serve` 或整合測試：兩個 controller 會同時操作同一個 sandbox namespace。
+
+結果：[experiments/results/SUMMARY.md](../../experiments/results/SUMMARY.md)。

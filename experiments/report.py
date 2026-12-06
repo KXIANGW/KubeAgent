@@ -178,7 +178,7 @@ def main() -> None:
         else:
             fn(data, lines)
     lines += ["## 5. Security", "", "See `tests/integration/test_p6b_security.py` and the P6b "
-              "table in docs/PROGRESS.md (policy vs. runtime isolation, with positive "
+              "table in docs/project/PROGRESS.md (policy vs. runtime isolation, with positive "
               "controls).", ""]
     (RESULTS / "SUMMARY.md").write_text("\n".join(lines))
     print("\n".join(lines))

@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# Run the project's Python. Order: $PYTHON (e.g. PYTHON=python3.12), else the active
+# venv/conda environment if kubeagent is installed in it, else `uv run python`, else python3.
+set -euo pipefail
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+if [[ -n "${PYTHON:-}" ]]; then
+  # shellcheck disable=SC2086  # allow e.g. PYTHON="uv run python"
+  exec ${PYTHON} "$@"
+fi
+if [[ -n "${VIRTUAL_ENV:-}${CONDA_PREFIX:-}" ]] && python -c "import kubeagent" 2>/dev/null; then
+  exec python "$@"
+fi
+if command -v uv >/dev/null 2>&1; then
+  exec uv run --quiet --project "${REPO_ROOT}" python "$@"
+fi
+exec python3 "$@"

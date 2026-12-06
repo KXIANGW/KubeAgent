@@ -1,0 +1,131 @@
+# 環境建置
+
+## 需求
+
+| 項目 | 需求 | 開發主機實測版本 |
+|---|---|---|
+| OS | Linux x86_64 | Ubuntu 24.04 |
+| Docker | 目前使用者可存取 daemon（例如屬於 `docker` group） | 28.5.1 |
+| kind | | v0.33.0 |
+| kubectl | | v1.37.2 |
+| Python | 3.12 | 3.12.3 |
+| 其他工具 | git、tar、curl、zstd | |
+| uv | 選用 | 0.13.13 |
+| 記憶體 / 磁碟 | 至少 8 GiB / 20 GiB 可用空間 | 31 GiB / 196 GiB |
+
+不需要 sudo。gVisor 不安裝到主機，而是下載到 `.local/gvisor/` 後以 kind extraMounts 掛進 worker。
+
+kind 建議 inotify 上限至少 `max_user_instances=512`、`max_user_watches=524288`。preflight 只會回報，不會修改主機設定，需要時請主機管理者調整。
+
+## 1. 檢查環境
+
+```bash
+git clone <repo-url> KubeAgent && cd KubeAgent
+make preflight
+```
+
+preflight 只使用 Python 標準函式庫，所以可以在安裝依賴之前執行；它不會建立、刪除或切換任何 cluster。結果為 FAIL 時會附上代碼：
+
+| 代碼 | 意思 |
+|---|---|
+| `TOOL_MISSING` | 缺少必要工具 |
+| `DOCKER_PERMISSION_DENIED` | 沒有 Docker socket 權限 |
+| `DOCKER_DAEMON_UNAVAILABLE` | Docker daemon 沒有啟動 |
+| `INOTIFY_LOW` | inotify 上限偏低（警告） |
+| `CLUSTER_PRESENT` / `CLUSTER_ABSENT` | `kubeagent` cluster 是否已存在 |
+
+加上 `--json` 可以輸出機器可讀格式：`PYTHONPATH=src python3 -m kubeagent.preflight --json`。
+
+## 2. Python 環境
+
+三種方式擇一。依賴版本固定在 `uv.lock`；`requirements.txt` 是由它匯出的同一組版本，給 pip 使用。
+
+### uv
+
+```bash
+uv sync --all-groups        # 或 make sync，建立 .venv
+source .venv/bin/activate   # 可選；不啟用時 scripts/py 會改用 uv run
+```
+
+### venv
+
+```bash
+python3.12 -m venv .venv    # Ubuntu 需要 python3.12-venv 套件
+source .venv/bin/activate
+pip install --upgrade pip
+pip install -r requirements.txt
+pip install -e . --no-deps
+```
+
+### conda
+
+```bash
+conda create -n kubeagent python=3.12 -y
+conda activate kubeagent
+pip install -r requirements.txt
+pip install -e . --no-deps
+```
+
+`make` 與 `scripts/` 都透過 `scripts/py` 執行 Python，選擇順序如下：
+
+1. 環境變數 `PYTHON`，例如 `make test PYTHON=python3.12`
+2. 目前啟用、而且裝了 kubeagent 的 venv 或 conda 環境
+3. `uv run python`
+4. `python3`
+
+用 uv 修改依賴後，執行 `make requirements` 重新產生 `requirements.txt`，兩個檔案要一起提交。
+
+## 3. 設定
+
+```bash
+cp .env.example .env && chmod 600 .env
+```
+
+在 `.env` 填入 `KUBEAGENT_GOOGLE_API_KEY`。PostgreSQL 與 RustFS 的密碼留空即可，`make storage` 會自動產生。各欄位見 [configuration.md](configuration.md)。
+
+## 4. 建立叢集
+
+```bash
+make cluster-up       # 下載並驗證 gVisor bundle，建立 1 control-plane + 2 worker
+make sandbox-image    # 建置 kubeagent-sandbox:0.1.0 並載入 kind
+make storage          # PostgreSQL、RustFS（資料存在 .local/storage/）
+make netpol           # sandbox 預設拒絕所有網路；storage 只接受可信來源
+```
+
+驗證：
+
+```bash
+kubectl --context kind-kubeagent get nodes      # 3 個 Ready
+make test-integration
+```
+
+所有腳本都只操作名為 `kubeagent` 的 cluster，並固定使用 `--context kind-kubeagent`。
+
+## 5. 啟動
+
+```bash
+make init-users     # 依 actor.count 建立 user1..userN，密碼寫入 .local/secrets/demo-users.txt
+make serve          # http://127.0.0.1:8000/ui
+```
+
+服務只監聽 `127.0.0.1:8000`。從其他電腦存取時用 SSH 或 VS Code 的 port forwarding，開啟 `http://127.0.0.1:<本機 port>/ui/`。
+
+Demo 流程見 [demo.md](demo.md)。
+
+## 清理
+
+```bash
+make cluster-down                            # 刪除 cluster，保留 .local/storage 中的資料
+scripts/cleanup_cluster.sh --purge-storage   # 連同 PostgreSQL 與 RustFS 資料一起刪除
+```
+
+## 疑難排解
+
+| 狀況 | 處理 |
+|---|---|
+| `/ui` 打開是空白 | 確認 `make serve` 仍在執行：`curl http://127.0.0.1:8000/health` |
+| port 15432 或 19000 被占用 | 修改 `config/kubeagent.yaml` 的 `postgres.port`、`s3.port`，然後執行 `make cluster-down cluster-up sandbox-image storage netpol` |
+| `scripts/py` 用錯 Python | 用 `PYTHON=` 指定，例如 `PYTHON=.venv/bin/python make test` |
+| `KUBEAGENT_GOOGLE_API_KEY is not set` | 確認 `.env` 位於 repo 根目錄，或把 `llm.use` 改成 `scripted` |
+| Gemini 回 429 或 503 | 429：額度用完（每日額度在太平洋時間午夜重置）；503：模型過載。可以稍後再試，或改用其他模型 |
+| sandbox Pod 殘留 | `kubectl --context kind-kubeagent -n kubeagent-sandbox delete pods -l app.kubernetes.io/managed-by=kubeagent` |

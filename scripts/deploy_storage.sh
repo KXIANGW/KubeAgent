@@ -5,8 +5,8 @@ set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 require_project_context
 
-(cd "${REPO_ROOT}" && uv run --quiet python -m kubeagent.config ensure-secrets)
-eval "$(cd "${REPO_ROOT}" && uv run --quiet python -m kubeagent.config shell --secrets)"
+kpy -m kubeagent.config ensure-secrets
+eval "$(kpy -m kubeagent.config shell --secrets)"
 
 # Secrets go to the API server via stdin (not argv, not files on disk).
 kctl -n kubeagent-storage create secret generic postgres-auth \

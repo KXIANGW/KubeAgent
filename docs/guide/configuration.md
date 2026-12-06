@@ -1,0 +1,90 @@
+# 設定
+
+## 來源與優先順序
+
+由高到低：
+
+1. 程式內明確傳入的 override（測試、實驗用）
+2. 環境變數 `KUBEAGENT_<欄位名>`
+3. `.env`（每位開發者各自一份，不提交，權限 600）
+4. `config/kubeagent.yaml`（共用，提交進 repo）
+5. 程式預設值（`src/kubeagent/config.py`）
+
+想用個人設定又不改共用檔時，可以設定 `KUBEAGENT_CONFIG_FILE=/path/my.yaml`。
+
+```bash
+scripts/py -m kubeagent.config show             # 目前生效的值（密鑰顯示為 ***）
+scripts/py -m kubeagent.config ensure-secrets   # 建立或補齊 .env 中的 storage 密碼
+scripts/py -m kubeagent.config shell            # 給 scripts/ 用的 shell 變數
+```
+
+## config/kubeagent.yaml
+
+YAML 中的 `group: {key: value}` 會對應到欄位 `group_key`，例如 `agent.max_steps` 對應 `agent_max_steps`；最上層的純量直接使用原名。
+
+載入時會擋下兩類錯誤：
+- 拼錯或不存在的 key。
+- 密鑰（`*_api_key`、`*_password`、`*_secret_key`、`*_access_key`、`database_url`）出現在 YAML 中。
+
+### 模型
+
+```yaml
+llm:
+  use: gemini-flash-lite        # 選 models 底下的其中一個名稱
+  models:
+    gemini-flash-lite: {provider: google, model: gemini-3.5-flash-lite}
+    ...
+```
+
+| `llm.use` | provider / model | 需要的 key |
+|---|---|---|
+| `gemini-flash-lite`（預設） | google / gemini-3.5-flash-lite | `KUBEAGENT_GOOGLE_API_KEY` |
+| `gemini-3.1-flash-lite` | google / gemini-3.1-flash-lite | 同上 |
+| `gemini-flash` | google / gemini-3.8-flash | 同上 |
+| `claude-opus` | anthropic / claude-opus-5-5 | `KUBEAGENT_ANTHROPIC_API_KEY` |
+| `scripted` | 固定腳本，不連網 | 不需要 |
+
+`models` 底下的每一項可以覆寫同一組的其他欄位，例如 `claude-opus` 把 `max_tokens` 設成 16000。要新增模型，在 `models` 加一項即可；provider 目前只支援 `google`、`anthropic`、`scripted`。
+
+### 主要欄位
+
+| YAML | 預設 | 說明 |
+|---|---|---|
+| `llm.max_tokens` | 4096 | 每次 LLM 呼叫的輸出上限 |
+| `llm.timeout_seconds` | 120 | 單次呼叫的 timeout |
+| `llm.max_retries` | 2 | 遇到 429 或 503 時的重試次數 |
+| `llm.requests_per_minute` | 10 | 所有 Actor 合計的每分鐘請求上限，0 代表不限 |
+| `llm.scripted_traces` | true | 開頭為 `[trace:<name>]` 的 prompt 改用固定腳本 |
+| `agent.max_steps` | 16 | 每個任務的 LLM 步數上限，不能小於最長的固定腳本（14 步） |
+| `actor.count` | 3 | Actor 數量，上限 5 |
+| `sandbox.slots` | 2 | 同時存在的 sandbox Pod 數，上限 3 |
+| `sandbox.runtime` | gvisor | `gvisor`，或 `runc`（只用於比較） |
+| `idle_timeout_seconds` | 60 | 任務結束後閒置多久回收 Pod |
+| `tool_timeout_seconds` | 60 | 單一工具呼叫的 timeout |
+| `postgres.port` | 15432 | 主機連到 PostgreSQL 的 port |
+| `s3.port` | 19000 | 主機連到 RustFS 的 port |
+| `s3.bucket` | kubeagent-workspaces | workspace 封存檔使用的 bucket |
+
+其他欄位（probe 間隔、Node Lease 判定時間、sandbox 資源、workspace 大小上限等）見 `src/kubeagent/config.py` 的 `Settings`，同樣可以寫進 YAML 或 `.env`。
+
+Actor 最多 5 個、slot 最多 3 個、每個 Actor 一次只處理一個任務，這幾項上限寫死在程式中，設定無法超過。
+
+`postgres.port` 與 `s3.port` 是 kind 的 port mapping，修改後必須重建 cluster。
+
+## .env
+
+| 變數 | 說明 |
+|---|---|
+| `KUBEAGENT_GOOGLE_API_KEY` | Gemini API key（https://aistudio.google.com/apikey） |
+| `KUBEAGENT_ANTHROPIC_API_KEY` | 只有 `llm.use` 選 anthropic 模型時才需要 |
+| `KUBEAGENT_POSTGRES_PASSWORD` | 留空時由 `make storage` 產生 |
+| `KUBEAGENT_S3_ACCESS_KEY` / `KUBEAGENT_S3_SECRET_KEY` | 同上 |
+
+- 值留空代表未設定。
+- YAML 中的任何欄位都可以在 `.env` 用 `KUBEAGENT_<欄位名>` 覆寫，例如 `KUBEAGENT_SANDBOX_SLOTS=3`。
+- `make storage` 會用 `.env` 中的密碼建立 Kubernetes Secret。PostgreSQL 資料目錄已用某組密碼初始化後，不要再改 `.env` 中的密碼；要換密碼必須連同 `.local/storage` 一起清除。
+- 密鑰只留在主機上的 app，不會傳進 sandbox；工具輸出中若出現這些值，會被遮罩。
+
+## 不提交的檔案
+
+`.env`、`.local/`（gVisor bundle、storage 資料、`secrets/demo-users.txt`）、kubeconfig 都已列在 `.gitignore`。

@@ -1,19 +1,18 @@
-# KubeAgent — Progress and Agent Handoff
+# KubeAgent — 進度紀錄
 
-> 初始狀態：只有計畫書與開發交接文件，尚未驗證遠端環境、建立叢集、實作功能或建立實際 commit。本檔由 Codex / Claude Code 於每個主要階段驗收後更新。禁止將計畫或預期結果寫成完成事實。
+每個主要階段驗收後更新。只記錄實際執行過的結果；計畫或預期不寫成完成。
 
-## Current state
+## 目前狀態
 
-- Demo target: 2026-12-10（Asia/Taipei，確切時段未確認）；建議 12/09 feature freeze。
-- Core status: **CORE MVP VERIFIED（P0–P7）**；P5b priority enhancement VERIFIED；live LLM（Gemini `gemini-3.5-flash-lite`）bugfix 已實測 1 次成功。
-- Checkpoint backend: 尚未選定（優先 exact-ID PostgresSaver，60 分鐘 PoC 失敗採核准 JSONB）。
-- Current milestone: **Core + P5b + live LLM 完成；剩餘為 DEFERRED 強化項**
-- Actual Git branch / last commit: `main`；以 `git log -1` 取得
-- Environment: 整合主機 `kk-linux`（Ubuntu 24.04.3, kernel 7.0.0-44-generic, x86_64, 20 CPU, 31 GiB RAM, ~196 GiB free）；user `kk` 屬 `docker` group，無 passwordless sudo
-- Docker / kind / gVisor: Docker 28.5.1；kind v0.33.0 cluster `kubeagent`（node `kindest/node:v1.37.0@sha256:a1ed56cf…`, containerd 2.3.4, kindnetd v20260820）；gVisor `release-20261130.0` bundle（sha512 `8550a08e…4aaf`）以 extraMounts 掛載於兩 worker，RuntimeClass `gvisor`→handler `runsc` 實測可用
-- LLM provider / credential: 模型由 `config/kubeagent.yaml` `llm.use` 選擇（預設 `gemini-3.5-flash-lite`，Gemini API free tier，langchain-google-genai）；key 在 git-ignored `.env`（`KUBEAGENT_GOOGLE_API_KEY`）。anthropic adapter 保留（`claude-opus-5-5`，需 `KUBEAGENT_ANTHROPIC_API_KEY`，未實測）。
-- Blocking issue: 無。inotify 已由使用者調整為 512 / 524288（2026-12-06 驗證）
-- Next action: 12/09 前完整排練 docs/DEMO.md（含 live bugfix）；有時間再做 50 MiB、重複實驗、OOM 矩陣、in-cluster app 部署。
+- Demo：2026-12-10（Asia/Taipei），建議 12/09 功能凍結。
+- 完成：P0–P7 核心 MVP、P5b worker node pause 恢復；live LLM（`gemini-3.5-flash-lite`）修 bug 實測 1 次成功。
+- Checkpoint：PostgresSaver + exact checkpoint ID（Plan A）。
+- 環境：整合主機 `kk-linux`（Ubuntu 24.04.3、x86_64、20 CPU、31 GiB RAM）；使用者屬 `docker` group，無 sudo；inotify 512 / 524288。
+- 叢集：Docker 28.5.1、kind v0.33.0（`kindest/node:v1.37.0`）、gVisor `release-20261130.0`（以 extraMounts 掛到兩個 worker）。
+- LLM：`config/kubeagent.yaml` 的 `llm.use` 選擇模型，key 放在 `.env`；anthropic adapter 尚未實測。
+- Blocker：無。
+- 下一步：照 [docs/guide/demo.md](../guide/demo.md) 完整排練；有時間再做 50 MiB、重複實驗、OOM 測試、app 部署進 cluster。
+- 最新 commit：`git log -1`。
 
 ## Milestone tracker
 
@@ -234,6 +233,17 @@ Valid status: NOT STARTED / IN PROGRESS / BLOCKED / VERIFIED / DEFERRED. VERIFIE
   - 觀察到的問題：已修好的工作區（user1 demo DB）上模型未呼叫寫檔即回覆「已修正」——來源是同一 Actor 對話歷史中先前 scripted 任務的修正。加 prompt 規則後重測：先跑 run_tests 確認通過再回覆（2 steps）；但仍會把歷史中的修正說成自己的。結論：tool log 才是證據，reply 文字不可單獨作為證明。
 - Verification: `tests/unit tests/runtime tests/api` 連續 3 次 186 passed；`tests/unit/test_project_config.py` 11 passed；`tests/integration/test_p6b_security.py` passed（先前因 YAML max_steps=12 < security-suite 14 步而失敗，已改 16 並加 guard test）；全套 `uv run pytest -q` → **208 passed**（420 s），結束後 sandbox namespace 無殘留 Pod。
 - 未完成 / 風險：free tier 實際 RPM/RPD 需使用者在 AI Studio 確認；free tier 內容可能被 Google 用於改善產品（只用內建 demo 專案）；gemini-3.8-flash 當日 503；anthropic adapter 未實測；key 曾貼在對話中，Demo 後建議輪替。
+
+### 2026-12-06 — 文件整理與 Python 環境 — Claude Code
+
+- 目標：讓組員能快速建置；README 改中文，只放架構、指令、設定，細節移到 `docs/guide/`；Python 環境不限 uv。
+- 文件：`docs/design/`（PROJECT_SPEC、IMPLEMENTATION_PLAN，`git mv`）、`docs/project/`（PROGRESS、agent-handoff，原 START_HERE.md）、`docs/guide/`（setup、configuration、demo、api、testing、security）。AGENTS.md、CLAUDE.md 與其他引用路徑已更新。
+- 程式：`scripts/py` 依序選擇 `$PYTHON`、已裝 kubeagent 的 venv/conda、`uv run`、`python3`；Makefile 與 scripts 改用它。`requirements.txt` 由 `uv.lock` 匯出（`make requirements`）。preflight 將 uv 改為選用，新增必要工具 curl、zstd。`make test` 改為不含 integration 的全部測試，新增 `test-all`。
+- 驗證：
+  - conda（python 3.12，`pip install -r requirements.txt` + `pip install -e . --no-deps`）：`scripts/py` 選到 conda python；`make test` 187 passed、21 deselected；`source scripts/common.sh` 正常。
+  - venv：主機系統 Python 缺 `python3.12-venv`（ensurepip），無 sudo 無法安裝，已寫入 setup.md。改用另一個含 ensurepip 的 Python 3.12 建立 venv，執行相同 pip 指令：`make test` 187 passed、`make lint` 通過。
+  - uv：`make test` 與 `make preflight` 正常。
+  - 文件內部連結以腳本檢查，無失效連結。
 
 ## Session log template (append actual entries)
 

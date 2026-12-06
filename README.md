@@ -1,164 +1,128 @@
 # KubeAgent
 
-**A Fault-Tolerant and Sandboxed Coding Agent Execution Platform on Kubernetes** — a
-virtualization course project. Design: [docs/PROJECT_SPEC.md](docs/PROJECT_SPEC.md);
-phase plan: [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md); actual progress and
-verified evidence: [docs/PROGRESS.md](docs/PROGRESS.md). Agent rules: [AGENTS.md](AGENTS.md).
+在 Kubernetes 上執行 Coding Agent 的平台，提供 sandbox 隔離與故障恢復。這是虛擬化課程的專題。
 
-> Status (2026-12-06): core MVP P0–P7 verified with the deterministic scripted agent on a
-> real kind + gVisor cluster, plus P5b (worker node pause recovery). A live bugfix with
-> Gemini (`gemini-3.5-flash-lite`, free tier) was verified once on a fresh workspace. See
-> docs/PROGRESS.md for evidence.
+每位使用者對應一個長期存在的 Actor，Agent 的工具在短期的 gVisor sandbox Pod 中執行。平台負責分配與回收 Pod、在閒置時保存狀態，並在 Pod 或節點故障後從最後提交的步驟繼續執行。
 
-## What it does
+## 架構
 
-- **Actor / Worker separation**: each user has one durable Actor (PostgreSQL); sandbox Pods
-  (gVisor) are short-lived workers allocated from a FIFO queue onto 2 (max 3) slots.
-- **Stateful suspend / resume**: after 60 s idle the Pod is deleted and the slot released; the
-  next request restores the committed workspace + LangGraph state into a clean Pod.
-- **Compute multiplexing**: 3 (max 5) Actors share 2 (max 3) slots.
-- **Paired recovery points**: after every tool step, exact LangGraph `PostgresSaver`
-  checkpoint ID + validated workspace archive in RustFS, committed in one PG transaction.
-- **Fault recovery**: Pod watch/relist detects lost sandboxes; exec probes + Node Lease
-  detect a frozen worker node (excluded from placement, old slot held until its Pod is
-  confirmed gone); lease-epoch fencing rejects stale results/commits; the task resumes from
-  the last committed step in a new Pod.
-- **Sandbox isolation**: gVisor, non-root, read-only rootfs, drop ALL, no SA token, no
-  hostPath, default-deny NetworkPolicy, plus an argv allowlist command policy.
-
-## Prerequisites (verified on the P0 host)
-
-- Ubuntu 24.04, x86_64, Docker Engine with access to the local daemon (user in `docker` group)
-- Python 3.12, [uv](https://docs.astral.sh/uv/) 0.13.x, kind v0.33.0, kubectl
-- No sudo is required for project work; host-level settings (e.g. inotify limits) are
-  an administrator's decision and are only reported by preflight.
-
-## Quickstart (development)
-
-```bash
-make preflight     # read-only environment check (stdlib only; works before uv sync)
-uv sync            # create .venv from uv.lock
-make test          # uv run pytest -q
-make lint          # uv run ruff check src tests
+```mermaid
+flowchart LR
+    B[瀏覽器 /ui] --> APP
+    subgraph Host[主機（可信）]
+        APP[Trusted App<br/>FastAPI + Gradio<br/>Runtime Controller<br/>LangGraph Agent]
+    end
+    APP --> LLM[LLM API<br/>Gemini / Claude]
+    subgraph Kind[kind cluster: kubeagent]
+        subgraph CP[control-plane]
+            PG[(PostgreSQL<br/>Actor、佇列、checkpoint、事件)]
+            S3[(RustFS<br/>workspace 封存檔)]
+        end
+        subgraph W[worker x2]
+            SB[sandbox Pod<br/>gVisor，每個 Actor 一個]
+        end
+    end
+    APP -- 127.0.0.1:15432 --> PG
+    APP -- 127.0.0.1:19000 --> S3
+    APP -- Kubernetes API / kubectl exec --> SB
 ```
 
-`make preflight` exits non-zero when P1 (cluster setup) is blocked and prints a reason code,
-such as `TOOL_MISSING`, `DOCKER_PERMISSION_DENIED`, `DOCKER_DAEMON_UNAVAILABLE`, or
-`KIND_MISSING`. `make preflight` also reports whether the `kubeagent` kind cluster exists
-(`CLUSTER_PRESENT` / `CLUSTER_ABSENT`). Add `--json` (`PYTHONPATH=src python3 -m
-kubeagent.preflight --json`) for machine-readable output. Preflight never creates, deletes, or
-switches clusters or contexts.
+| 機制 | 做法 |
+|---|---|
+| Actor / Worker 分離 | Actor 狀態存在 PostgreSQL；sandbox Pod 從 FIFO 佇列分配到有限的 slot（預設 2，最多 3） |
+| Suspend / Resume | 任務結束後閒置 60 秒即刪除 Pod、釋放 slot；下次請求在新的 Pod 中還原 workspace 與對話 |
+| 運算多工 | 3 個 Actor（最多 5）共用 2 個 slot（最多 3） |
+| Recovery point | 每個工具步驟完成後，把 LangGraph checkpoint ID 與 workspace 封存檔放在同一個 transaction 中提交 |
+| 故障恢復 | 以 Pod watch 偵測 Pod 消失，以 exec probe 加上 Node Lease 偵測節點停止回應；用 epoch fencing 拒絕舊 Pod 的結果，並在新 Pod 從最後提交的步驟繼續 |
+| 隔離 | gVisor、non-root、唯讀 rootfs、drop ALL capabilities、不掛 SA token、預設拒絕所有網路，並以 allowlist 檢查指令 |
 
-## Local cluster (P1, verified on the P0 host)
+技術：Python 3.12、LangChain/LangGraph、FastAPI、Gradio、PostgreSQL、RustFS、kind、gVisor。
 
-```bash
-make cluster-up        # kind cluster "kubeagent": 1 control-plane + 2 gVisor workers
-make sandbox-image     # build + kind load kubeagent-sandbox:0.1.0
-make storage           # PostgreSQL + RustFS on the control-plane (credentials in .env)
-make netpol            # default-deny sandbox + storage ingress policy
-make test-integration  # P1 acceptance tests (skipped if the cluster does not exist)
-make cluster-down      # delete only the kubeagent cluster; host-backed data is kept
+## 目錄
+
+```text
+src/kubeagent/
+  agent/        LangGraph agent、模型、工具、指令政策
+  runtime/      Runtime Controller、Pod 管理、故障偵測
+  checkpoint/   recovery point（PostgresSaver + RustFS）
+  api/ ui/      REST API、Gradio 單頁介面
+  db/           schema 與資料存取
+  config.py     設定載入
+config/         共用設定 kubeagent.yaml
+scripts/        叢集建置、storage、網路政策、清理
+deploy/         kind 與 Kubernetes manifests
+docker/         sandbox image
+examples/       每個 Actor 的初始 workspace（含一個刻意的 bug）
+experiments/    實驗腳本與結果
+tests/          unit / runtime / api / integration
+docs/           設計、操作指南、進度
 ```
 
-The gVisor bundle (`release-20261130.0`, sha512-verified) is downloaded into `.local/gvisor/` and
-mounted read-only into the workers via kind `extraMounts`. No host installation or sudo is
-required. All commands pass `--context kind-kubeagent` explicitly.
+## 快速開始
 
-## Configuration
+需要 Linux、Docker（目前使用者可存取 daemon）、kind、kubectl、Python 3.12。完整步驟見 [docs/guide/setup.md](docs/guide/setup.md)。
 
-Configuration is split so that a teammate's checkout works after editing two files:
+```bash
+make preflight                          # 檢查環境（不會修改任何東西）
+# 安裝 Python 依賴：uv、venv、conda 擇一，見 setup.md
+cp .env.example .env && chmod 600 .env  # 填入 KUBEAGENT_GOOGLE_API_KEY
+make cluster-up sandbox-image storage netpol
+make init-users                         # 建立 demo 帳號，密碼寫入 .local/secrets/demo-users.txt
+make serve                              # http://127.0.0.1:8000/ui
+```
 
-| File | Committed | Holds |
+## 常用指令
+
+| 指令 | 用途 |
+|---|---|
+| `make preflight` | 檢查工具、Docker 權限、資源、叢集是否存在 |
+| `make cluster-up` | 下載 gVisor bundle，建立 kind cluster（1 control-plane + 2 worker） |
+| `make sandbox-image` | 建置 sandbox image 並載入 kind |
+| `make storage` | 部署 PostgreSQL 與 RustFS；`.env` 中沒有密碼時自動產生 |
+| `make netpol` | 套用 NetworkPolicy |
+| `make init-users` | 建立 demo 帳號；重設密碼用 `scripts/py -m kubeagent.app init-users --reset` |
+| `make serve` | 啟動 API 與 UI |
+| `make test` | unit、runtime、API 測試（runtime 與 API 需要 PostgreSQL） |
+| `make test-integration` | 對 kind cluster 的整合測試 |
+| `make lint` | ruff |
+| `make cluster-down` | 刪除 kind cluster，保留資料庫與 S3 資料 |
+
+Python 指令都透過 `scripts/py` 執行：依序使用 `$PYTHON`、已啟用且裝了 kubeagent 的 venv/conda、`uv run`，最後才是 `python3`。
+
+## 設定
+
+| 檔案 | 是否提交 | 內容 |
 |---|---|---|
-| [`config/kubeagent.yaml`](config/kubeagent.yaml) | yes | shared, non-secret settings: **LLM model selection** (`llm.use`), step/rate budgets, capacity, timeouts, storage host ports |
-| `.env` (from [`.env.example`](.env.example)) | **no** (git-ignored, 0600) | per-developer secrets: `KUBEAGENT_GOOGLE_API_KEY`, `KUBEAGENT_ANTHROPIC_API_KEY`, storage passwords |
+| `config/kubeagent.yaml` | 是 | 模型選擇、步數與請求頻率上限、容量、timeout、storage port |
+| `.env`（由 `.env.example` 複製） | 否 | API key、PostgreSQL 與 RustFS 密碼 |
 
-Precedence: `KUBEAGENT_*` environment variables > `.env` > YAML > code defaults
-(`src/kubeagent/config.py`). `KUBEAGENT_CONFIG_FILE=/path/other.yaml` selects a personal YAML
-without editing the shared one. The loader rejects unknown keys and secrets placed in the YAML.
-Hard limits are enforced in code: at most 5 Actors (default 3), at most 3 sandbox slots
-(default 2), and 1 task per Actor. The kube context is pinned to `kind-kubeagent`.
+優先順序：環境變數 `KUBEAGENT_*` > `.env` > YAML > 程式預設值。切換模型時修改 `llm.use`：
 
-```bash
-cp .env.example .env && chmod 600 .env   # then paste your API key
-uv run python -m kubeagent.config show   # effective settings (secrets masked)
+```yaml
+llm:
+  use: gemini-flash-lite   # gemini-3.1-flash-lite | gemini-flash | claude-opus | scripted
 ```
 
-`make storage` fills empty storage passwords in `.env` (random) and creates the Kubernetes
-Secrets from them; the scripts read ports and names through the same loader
-(`python -m kubeagent.config shell`). Changing a storage port needs a cluster recreate.
+查看目前生效的設定：`scripts/py -m kubeagent.config show`。所有欄位說明見 [docs/guide/configuration.md](docs/guide/configuration.md)。
 
-Never commit `.env`, kubeconfigs, credentials, workspace snapshots, or the `.local/` download
-directory. These paths are git-ignored.
+## 文件
 
-## Run the demo (trusted app on the host)
+| 文件 | 內容 |
+|---|---|
+| [docs/guide/setup.md](docs/guide/setup.md) | 環境需求、Python 環境、建立叢集、疑難排解 |
+| [docs/guide/configuration.md](docs/guide/configuration.md) | YAML 與 `.env` 欄位 |
+| [docs/guide/demo.md](docs/guide/demo.md) | Demo 流程 |
+| [docs/guide/api.md](docs/guide/api.md) | REST API |
+| [docs/guide/testing.md](docs/guide/testing.md) | 測試與實驗 |
+| [docs/guide/security.md](docs/guide/security.md) | 防護範圍與已知限制 |
+| [docs/design/PROJECT_SPEC.md](docs/design/PROJECT_SPEC.md) | 系統規格 |
+| [docs/design/IMPLEMENTATION_PLAN.md](docs/design/IMPLEMENTATION_PLAN.md) | 階段計畫與驗收條件 |
+| [docs/project/PROGRESS.md](docs/project/PROGRESS.md) | 進度與測試紀錄 |
+| [AGENTS.md](AGENTS.md)、[docs/project/agent-handoff.md](docs/project/agent-handoff.md) | Coding agent（Codex / Claude Code）的開發規則與交接 |
 
-```bash
-make cluster-up sandbox-image storage netpol   # once (see "Local cluster")
-make init-users    # 3 demo accounts; passwords in .local/secrets/demo-users.txt (0600)
-make serve         # http://127.0.0.1:8000/ui  (REST API on the same port)
-```
+## 狀態
 
-The model is chosen in `config/kubeagent.yaml` (`llm.use`): the default is
-`gemini-3.5-flash-lite` (Gemini API free tier; key in `.env` as `KUBEAGENT_GOOGLE_API_KEY`);
-alternatives listed there are `gemini-3.1-flash-lite`, `gemini-3.8-flash`, `claude-opus-5-5`
-(`KUBEAGENT_ANTHROPIC_API_KEY`) and `scripted` (no key, no network). Usage is bounded by
-`agent.max_steps` (LLM calls per task) and a process-wide `llm.requests_per_minute` throttle.
-Prompts starting with `[trace:<name>]` still run the deterministic scripted model (used by
-the security and fault demos); every task records an `AGENT_MODEL` event naming the model
-that actually ran. Free-tier Gemini prompts may be used by Google to improve its products:
-only use the bundled demo project. Credentials stay in the trusted app and are never passed
-to a sandbox. The five-demo script is in [docs/DEMO.md](docs/DEMO.md).
+- 2026-12-06：P0–P7 核心功能與 P5b（worker node pause 恢復）已在 kind + gVisor 上驗證；以 `gemini-3.5-flash-lite` 實際完成過一次修 bug 任務。
+- 未完成：50 MiB workspace 與重複實驗、OOM 測試、controller 重啟後的完整 reconcile、app 部署進 cluster。
 
-REST API (bearer token from `POST /auth/login`): `GET /actor/me`, `GET /actor/me/events`,
-`POST /actor/tasks` (202, or 409 when the Actor is busy), `GET /tasks/{id}`,
-`GET /tasks/{id}/events?after=<cursor>`, `GET /health`.
-
-## Tests and experiments
-
-```bash
-make test               # unit + runtime + API + integration (integration skipped without cluster)
-uv run pytest -q -m "not integration"
-uv run python -m experiments.resource_efficiency   # each writes experiments/results/<name>.json
-uv run python -m experiments.suspend_resume
-uv run python -m experiments.fault_recovery
-uv run python -m experiments.sandbox_overhead
-uv run --group experiments python -m experiments.report   # plots + results/SUMMARY.md
-```
-
-Measured results (2026-12-06): [experiments/results/SUMMARY.md](experiments/results/SUMMARY.md).
-
-## Tested versions
-
-Ubuntu 24.04 x86_64, Docker 28.5.1, kind v0.33.0 (`kindest/node:v1.37.0`), kubectl v1.37.2,
-gVisor `release-20261130.0`, PostgreSQL `17.12-alpine`, RustFS `1.0.7`, Python 3.12, uv 0.13.13,
-langgraph 1.2.25 + langgraph-checkpoint-postgres 3.2.1, FastAPI 0.165, Gradio 6.33.
-
-## Security assumptions and known limitations
-
-- The trusted app runs on the host with the project kube context; in-cluster deployment of the
-  app (image + RBAC) is not done. Demo auth is local-demo grade (fixed accounts, scrypt,
-  random bearer tokens).
-- The command policy is an application-layer guard, not the isolation boundary; Python that
-  is allowed to run can issue arbitrary syscalls, which gVisor, the Pod securityContext and
-  NetworkPolicy contain.
-- Only committed recovery points are restored: work after the last tool boundary is redone;
-  RAM, processes and background jobs are never preserved.
-- Single controller, no HA; startup reconcile is minimal and fails closed (unknown Pods/slots
-  are quarantined, not reused).
-- Node failure is confirmed only from probe failures + a stale Node Lease with the API
-  reachable (~27 s for a paused kind worker); arbitrary network partitions are not handled
-  as HA. A force-deleted Pod object is treated as gone.
-- Live LLM quality: `gemini-3.5-flash-lite` fixed the demo bug on a fresh workspace, but it
-  may restate earlier fixes from the Actor's conversation as its own; the tool-call log, not
-  the reply text, is the evidence. Free-tier quotas are per Google Cloud project and are
-  shown only in AI Studio.
-- Not done / deferred: 50 MiB / repeated experiment matrices, OOM stress matrix, full controller-restart reconcile, per-Pod CPU/RAM metrics
-  (no metrics-server).
-
-## Cleanup
-
-```bash
-make cluster-down                    # deletes only the kind cluster "kubeagent"; data kept
-scripts/cleanup_cluster.sh --purge-storage   # ALSO destroys PG/RustFS data - only with explicit intent
-```
+實驗結果：[experiments/results/SUMMARY.md](experiments/results/SUMMARY.md)。

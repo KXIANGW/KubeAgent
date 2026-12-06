@@ -1,7 +1,7 @@
 """KubeAgent trusted application entry point.
 
-    uv run python -m kubeagent.app init-users   # create demo accounts (random passwords)
-    uv run python -m kubeagent.app serve        # API + UI on http://127.0.0.1:8000/ui
+    python -m kubeagent.app init-users   # create demo accounts (random passwords)
+    python -m kubeagent.app serve        # API + UI on http://127.0.0.1:8000/ui
 
 The process holds platform credentials (PostgreSQL, RustFS, LLM key, kube context); none
 of them is ever passed to a sandbox Pod.
@@ -89,7 +89,7 @@ def build_runtime(settings: Settings):
     with db.tx() as conn:
         users = conn.execute("SELECT count(*) AS n FROM users").fetchone()["n"]
     if users == 0:
-        raise SystemExit("no demo users: run `uv run python -m kubeagent.app init-users`")
+        raise SystemExit("no demo users: run `make init-users`")
     service = KubeAgentService(ctl, SessionStore(db))
     return ctl, mgr, service
 

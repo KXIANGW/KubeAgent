@@ -1,6 +1,6 @@
 """Environment preflight for KubeAgent (stdlib only, read-only).
 
-Runs before ``uv sync`` (``PYTHONPATH=src python3 -m kubeagent.preflight``) and
+Runs before dependencies are installed (``PYTHONPATH=src python3 -m kubeagent.preflight``) and
 never changes host, Docker or cluster state. It distinguishes missing tools,
 Docker permission problems, an unavailable daemon, and whether the project
 kind cluster exists, so P1 can be marked BLOCKED with a precise reason.
@@ -30,7 +30,8 @@ MIN_DISK_FREE_BYTES = 20 * 1024**3
 
 OK, WARN, FAIL, INFO = "OK", "WARN", "FAIL", "INFO"
 
-REQUIRED_TOOLS = ("docker", "kind", "kubectl", "uv", "git", "tar")
+REQUIRED_TOOLS = ("docker", "kind", "kubectl", "git", "tar", "curl", "zstd")
+OPTIONAL_TOOLS = ("uv",)  # venv or conda + pip work as well
 
 
 @dataclass(frozen=True)
@@ -136,7 +137,14 @@ def check_tools(report: Report, which: Callable[[str], str | None], runner: Runn
         "uv": ["uv", "--version"],
         "git": ["git", "--version"],
         "tar": ["tar", "--version"],
+        "curl": ["curl", "--version"],
+        "zstd": ["zstd", "--version"],
     }
+    for tool in OPTIONAL_TOOLS:
+        found = which(tool) is not None
+        detail = ((runner(version_args[tool]).stdout.splitlines() or ["found"])[0] if found
+                  else "not found (optional; use venv or conda + pip)")
+        report.add(f"tool:{tool}", OK if found else INFO, detail)
     for tool in REQUIRED_TOOLS:
         if which(tool) is None:
             report.add(f"tool:{tool}", FAIL, "not found on PATH", "TOOL_MISSING")

@@ -2,7 +2,8 @@
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # Project values (cluster name, storage ports, bucket, sandbox image) come from
 # config/kubeagent.yaml + .env via the same loader the Python services use.
-eval "$(cd "${REPO_ROOT}" && uv run --quiet python -m kubeagent.config shell)"
+kpy() { (cd "${REPO_ROOT}" && "${REPO_ROOT}/scripts/py" "$@"); }
+eval "$(kpy -m kubeagent.config shell)"
 KCTX="kind-${CLUSTER_NAME}"
 NODE_IMAGE="${NODE_IMAGE:-kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5}"
 GVISOR_VERSION="${GVISOR_VERSION:-20261130.0}"

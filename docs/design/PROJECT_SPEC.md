@@ -320,7 +320,7 @@ UI event：`SUCCESS`、`POLICY_DENIED`（executed=false、exit code null）、`E
 ```text
 KubeAgent/
 ├── AGENTS.md / CLAUDE.md / README.md
-├── docs/PROJECT_SPEC.md / IMPLEMENTATION_PLAN.md / PROGRESS.md
+├── docs/design/ (PROJECT_SPEC, IMPLEMENTATION_PLAN) / docs/project/PROGRESS.md / docs/guide/
 ├── src/kubeagent/
 │   ├── api/ ui/ agent/ actor/ runtime/
 │   ├── sandbox/ checkpoint/ recovery/ storage/

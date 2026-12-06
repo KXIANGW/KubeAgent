@@ -9,9 +9,9 @@
 這是虛擬化課程的 Kubernetes 系統專題，不是商業級 Coding Agent。自行以 Python 實現受 Google Agent Substrate 啟發的三項理念：Actor/Worker Lifecycle Separation、Stateful Suspend/Resume、Actor-level Compute Multiplexing；並實作 Sandbox Isolation 與 Application-level Fault Recovery。不要直接整合 Substrate Runtime、Controller 或複製其程式碼。
 
 開發前閱讀：
-- [PROJECT_SPEC.md](docs/PROJECT_SPEC.md)：技術規格與系統設計（設計依據）。
-- [IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md)：階段順序、可驗收成果及 commit checkpoint。
-- [PROGRESS.md](docs/PROGRESS.md)：實際執行進度及交接；不能把提案當成已實作。
+- [PROJECT_SPEC.md](docs/design/PROJECT_SPEC.md)：技術規格與系統設計（設計依據）。
+- [IMPLEMENTATION_PLAN.md](docs/design/IMPLEMENTATION_PLAN.md)：階段順序、可驗收成果及 commit checkpoint。
+- [PROGRESS.md](docs/project/PROGRESS.md)：實際執行進度及交接；不能把提案當成已實作。
 
 若三份文件不一致，以使用者最新指示優先，其次為本檔硬性規則、PROJECT_SPEC、IMPLEMENTATION_PLAN、PROGRESS。發現設計問題時先記錄原因及影響，不能默默更換核心技術或擴張範圍。
 
@@ -26,7 +26,7 @@
 
 ## 3. Non-negotiable decisions
 
-- Python 3.12；uv；不使用 Go。Ubuntu Linux + Docker + kind；1 control-plane node + 2 Kubernetes worker nodes。
+- Python 3.12；依賴版本以 `uv.lock` 為準（`requirements.txt` 由它匯出），開發環境可用 uv、venv 或 conda；不使用 Go。Ubuntu Linux + Docker + kind；1 control-plane node + 2 Kubernetes worker nodes。
 - 一個 user 對應唯一的 Actor；3 個 Actor 為預設配置、5 個為上限。Sandbox worker slots 預設 2、最多 3；這是執行容量，不是 Kubernetes node 數量。
 - Actor 持有 Worker 時（Running 或 Idle）不重新進 Allocation Queue；首次執行、Resume、必要的 Recovery 才重新分配。每個 Actor 只處理一個任務／一個工具操作。
 - Idle timeout 固定預設 60 秒（部署參數可調）；從任務結束且無待執行請求時計算。等待 LLM 或測試仍是 Running。

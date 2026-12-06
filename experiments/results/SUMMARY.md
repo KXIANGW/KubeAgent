@@ -49,4 +49,4 @@ Times include the `kubectl exec` round trip (~0.13 s). runc is a baseline only.
 
 ## 5. Security
 
-See `tests/integration/test_p6b_security.py` and the P6b table in docs/PROGRESS.md (policy vs. runtime isolation, with positive controls).
+See `tests/integration/test_p6b_security.py` and the P6b table in docs/project/PROGRESS.md (policy vs. runtime isolation, with positive controls).
