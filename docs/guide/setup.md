@@ -43,7 +43,7 @@ preflight 只使用 Python 標準函式庫，所以可以在安裝依賴之前�
 ### uv
 
 ```bash
-uv sync --all-groups        # 或 make sync，建立 .venv
+uv sync --all-groups        # 依 uv.lock 建立 .venv
 source .venv/bin/activate   # 可選；不啟用時 scripts/py 會改用 uv run
 ```
 

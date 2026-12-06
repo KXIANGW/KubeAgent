@@ -244,6 +244,7 @@ Valid status: NOT STARTED / IN PROGRESS / BLOCKED / VERIFIED / DEFERRED. VERIFIE
   - venv：主機系統 Python 缺 `python3.12-venv`（ensurepip），無 sudo 無法安裝，已寫入 setup.md。改用另一個含 ensurepip 的 Python 3.12 建立 venv，執行相同 pip 指令：`make test` 187 passed、`make lint` 通過。
   - uv：`make test` 與 `make preflight` 正常。
   - 文件內部連結以腳本檢查，無失效連結。
+- 後續：環境安裝只寫在 `docs/guide/setup.md`，移除 Makefile 的 `sync` target；驗證用的暫存 conda/venv 環境與當天產生的 pip、conda 套件快取已刪除。
 
 ## Session log template (append actual entries)
 

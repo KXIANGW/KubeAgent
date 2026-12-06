@@ -1,13 +1,10 @@
 # KubeAgent developer shortcuts. Cluster targets touch only the kind cluster "kubeagent".
 # Python runs through scripts/py: $PYTHON, an active venv/conda env, uv, or python3.
+# Environment installation is documented in docs/guide/setup.md, not scripted here.
 PY ?= scripts/py
 
-.PHONY: sync requirements preflight test test-integration test-all lint cluster-up \
+.PHONY: requirements preflight test test-integration test-all lint cluster-up \
 	sandbox-image storage netpol cluster-down init-users serve
-
-# uv users: create .venv from uv.lock. pip users: see docs/guide/setup.md.
-sync:
-	uv sync --all-groups
 
 # Regenerate requirements.txt (pip/conda install) from uv.lock.
 requirements:
