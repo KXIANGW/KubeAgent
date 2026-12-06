@@ -5,6 +5,9 @@ agent (LLM) --tool call?--> tools (exactly one tool executed) --> agent ... --> 
 The graph is compiled with ``interrupt_after=["tools"]`` so every executed tool is a
 step boundary at which the runner can commit a paired workflow/workspace recovery
 point (P4a) before the next LLM step starts.
+
+The system prompt is not part of the code: it is read from ``agent.system_prompt_file``
+(default ``config/prompts/system.md``) when each task starts.
 """
 
 from __future__ import annotations
@@ -18,17 +21,6 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
 
 from kubeagent.agent.tools import SandboxTools
-
-SYSTEM_PROMPT = """You are a careful Python coding agent. The user's project is in /workspace \
-inside an isolated sandbox without network access or package installation. Use the tools to \
-inspect files, edit them and run the tests. Call exactly one tool per step. run_command \
-takes an argv list (no shell syntax, pipes or redirection) and only allowlisted programs \
-(python3, pytest, read-only git, ls/cat/grep/find, mkdir/cp/mv/rm inside the workspace). \
-Before your final reply, run the tests in this task (earlier results in the conversation may \
-be stale). Then reply with a short summary of what you changed and the test result. \
-Report only what tool results in this task show: claim a code change only if you made it with \
-write_file in this task, and if the tests already pass and you changed nothing, say exactly \
-that."""
 
 
 class AgentState(TypedDict):
@@ -64,8 +56,8 @@ def _tool_schemas() -> list[StructuredTool]:
 TOOL_SCHEMAS = _tool_schemas()
 
 
-def build_graph(model: BaseChatModel, tools: SandboxTools, *, max_steps: int,
-                checkpointer: Any, on_tool_result: Any = None):
+def build_graph(model: BaseChatModel, tools: SandboxTools, *, system_prompt: str,
+                max_steps: int, checkpointer: Any, on_tool_result: Any = None):
     bound = model.bind_tools(TOOL_SCHEMAS)
 
     def agent_node(state: AgentState) -> dict[str, Any]:
@@ -73,7 +65,7 @@ def build_graph(model: BaseChatModel, tools: SandboxTools, *, max_steps: int,
         if steps >= max_steps:
             return {"messages": [AIMessage(content=f"Stopped: step budget of {max_steps} "
                                            "LLM steps exhausted.")], "steps": steps}
-        response = bound.invoke([SystemMessage(content=SYSTEM_PROMPT), *state["messages"]])
+        response = bound.invoke([SystemMessage(content=system_prompt), *state["messages"]])
         return {"messages": [response], "steps": steps + 1}
 
     def tools_node(state: AgentState) -> dict[str, Any]:

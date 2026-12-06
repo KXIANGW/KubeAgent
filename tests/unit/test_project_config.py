@@ -132,3 +132,45 @@ def test_project_step_budget_fits_every_scripted_demo_trace():
     for name, trace in TRACES.items():
         turns = trace(**sample) if name == "security-suite" else trace()
         assert len(turns) <= s.agent_max_steps, name
+
+
+def test_committed_system_prompt_file_is_used_by_default():
+    settings = load_settings(config_file=DEFAULT_CONFIG_FILE)
+    assert settings.agent_system_prompt_file == "config/prompts/system.md"
+    assert settings.agent_system_prompt().startswith("You are a careful Python coding agent")
+
+
+def test_system_prompt_file_is_reread_and_validated(tmp_path):
+    prompt = write(tmp_path, "prompt.md", "first\n")
+    settings = load_settings(agent_system_prompt_file=str(prompt))
+    assert settings.agent_system_prompt() == "first"
+    prompt.write_text("second")  # edits apply without reloading settings
+    assert settings.agent_system_prompt() == "second"
+    prompt.write_text("  \n")
+    with pytest.raises(ValueError, match="empty"):
+        settings.agent_system_prompt()
+    missing = load_settings(agent_system_prompt_file=str(tmp_path / "nope.md"))
+    with pytest.raises(ValueError, match="cannot read"):
+        missing.agent_system_prompt()
+
+
+def test_graph_sends_the_given_system_prompt():
+    from langchain_core.messages import HumanMessage
+    from langgraph.checkpoint.memory import InMemorySaver
+
+    from kubeagent.agent.graph import build_graph
+    from kubeagent.agent.models import ScriptedChatModel
+
+    seen = []
+
+    class Recording(ScriptedChatModel):
+        def _generate(self, messages, *args, **kwargs):
+            seen.append(messages)
+            return super()._generate(messages, *args, **kwargs)
+
+    graph = build_graph(Recording(turns=[{"content": "done"}]), tools=None,
+                        system_prompt="PROMPT FROM FILE", max_steps=2,
+                        checkpointer=InMemorySaver())
+    graph.invoke({"messages": [HumanMessage("hi")], "steps": 0},
+                 {"configurable": {"thread_id": "t"}})
+    assert seen[0][0].type == "system" and seen[0][0].content == "PROMPT FROM FILE"

@@ -111,6 +111,8 @@ class Settings(BaseSettings):
     workspace_max_files: int = Field(default=2000, ge=1, le=100_000)
     tool_output_limit_bytes: int = Field(default=64 * 1024, ge=1024, le=4 * 1024**2)
     agent_max_steps: int = Field(default=20, ge=1, le=200)
+    # System prompt text file; relative paths are resolved against the repository root.
+    agent_system_prompt_file: str = "config/prompts/system.md"
 
     # --- Cluster identity (project-scoped; never default to other contexts) ---
     cluster_name: str = "kubeagent"
@@ -221,6 +223,19 @@ class Settings(BaseSettings):
         if self.s3_endpoint is None:
             object.__setattr__(self, "s3_endpoint", f"http://{self.s3_host}:{self.s3_port}")
         return self
+
+    def agent_system_prompt(self) -> str:
+        """Read the system prompt file (each call reads the file again)."""
+        path = Path(self.agent_system_prompt_file).expanduser()
+        if not path.is_absolute():
+            path = REPO_ROOT / path
+        try:
+            text = path.read_text(encoding="utf-8").strip()
+        except OSError as exc:
+            raise ValueError(f"cannot read system prompt file {path}: {exc}") from exc
+        if not text:
+            raise ValueError(f"system prompt file {path} is empty")
+        return text
 
     def llm_api_key(self) -> SecretStr | None:
         """API key of the selected provider (``KUBEAGENT_<PROVIDER>_API_KEY``)."""

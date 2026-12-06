@@ -246,6 +246,11 @@ Valid status: NOT STARTED / IN PROGRESS / BLOCKED / VERIFIED / DEFERRED. VERIFIE
   - 文件內部連結以腳本檢查，無失效連結。
 - 後續：環境安裝只寫在 `docs/guide/setup.md`，移除 Makefile 的 `sync` target；驗證用的暫存 conda/venv 環境與當天產生的 pip、conda 套件快取已刪除。
 
+### 2026-12-06 — Agent system prompt 移出程式 — Claude Code
+
+- 變更：system prompt 由 `graph.py` 的常數移到 `config/prompts/system.md`；新增設定 `agent.system_prompt_file`（相對路徑以 repo 根目錄為準，可用 `KUBEAGENT_AGENT_SYSTEM_PROMPT_FILE` 覆寫）。`AgentRunner.run` 每個任務開始時讀檔，修改後不需重啟；檔案不存在或為空時任務失敗，沒有內建備用 prompt。`build_graph` 改為必須傳入 `system_prompt`。
+- 驗證：新增 3 個 unit test（預設檔可讀、每次重新讀取、空檔與缺檔報錯、graph 送出的 SystemMessage 即檔案內容）；`make lint` 通過；`make test` 190 passed、21 deselected。
+
 ## Session log template (append actual entries)
 
 ### YYYY-MM-DD — Phase Px — Codex / Claude Code

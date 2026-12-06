@@ -48,7 +48,7 @@ src/kubeagent/
   api/ ui/      REST API、Gradio 單頁介面
   db/           schema 與資料存取
   config.py     設定載入
-config/         共用設定 kubeagent.yaml
+config/         共用設定 kubeagent.yaml、prompts/system.md
 scripts/        叢集建置、storage、網路政策、清理
 deploy/         kind 與 Kubernetes manifests
 docker/         sandbox image
@@ -94,6 +94,7 @@ Python 指令都透過 `scripts/py` 執行：依序使用 `$PYTHON`、已啟用�
 | 檔案 | 是否提交 | 內容 |
 |---|---|---|
 | `config/kubeagent.yaml` | 是 | 模型選擇、步數與請求頻率上限、容量、timeout、storage port |
+| `config/prompts/system.md` | 是 | Agent 的 system prompt，每個任務開始時重新讀取 |
 | `.env`（由 `.env.example` 複製） | 否 | API key、PostgreSQL 與 RustFS 密碼 |
 
 優先順序：環境變數 `KUBEAGENT_*` > `.env` > YAML > 程式預設值。切換模型時修改 `llm.use`：

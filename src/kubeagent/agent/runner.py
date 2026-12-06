@@ -107,6 +107,7 @@ class AgentRunner:
         self.secrets = secrets or []
 
     def run(self, ctx: TaskContext) -> TaskOutcome:
+        system_prompt = ctx.settings.agent_system_prompt()  # re-read per task
         model: BaseChatModel = self.model_factory(ctx)
         tools = SandboxTools(ctx, secrets=self.secrets)
         dirty = {"value": False}  # a tool ran since the last committed recovery point
@@ -121,7 +122,8 @@ class AgentRunner:
             checkpointer = InMemorySaver()
             config = {"configurable": {"thread_id": f"{ctx.actor_id}:{ctx.task_id}"}}
             rp = None
-        graph = build_graph(model, tools, max_steps=ctx.settings.agent_max_steps,
+        graph = build_graph(model, tools, system_prompt=system_prompt,
+                            max_steps=ctx.settings.agent_max_steps,
                             checkpointer=checkpointer, on_tool_result=on_tool)
         try:
             return self._drive(ctx, graph, tools, config, rp, dirty)

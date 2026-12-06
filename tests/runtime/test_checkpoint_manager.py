@@ -135,8 +135,8 @@ def pointer(db, actor_id):
 def run_steps(mgr, sandbox, tools, n_commits):
     """Drive the real LangGraph graph, committing after each tool, stopping after n."""
     config, _ = mgr.graph_config(sandbox)
-    graph = build_graph(ScriptedChatModel(turns=demo_bugfix_trace()), tools, max_steps=20,
-                        checkpointer=mgr.saver)
+    graph = build_graph(ScriptedChatModel(turns=demo_bugfix_trace()), tools,
+                        system_prompt="test", max_steps=20, checkpointer=mgr.saver)
     from kubeagent.agent.runner import _stream_last
 
     last = _stream_last(graph, {"messages": [HumanMessage("fix")], "steps": 0},
