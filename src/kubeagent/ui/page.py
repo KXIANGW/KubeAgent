@@ -101,6 +101,21 @@ def lifecycle_rows(actor_events: list[dict[str, Any]], limit: int = 15) -> list[
     return rows[-limit:]
 
 
+def activity_markdown(result: dict[str, Any]) -> str:
+    """What the task actually did, recorded from tool results (not the model's reply)."""
+    if "tools_executed" not in result:  # tasks finished before this record existed
+        test = result.get("last_test_status")
+        return f"\n\nLast test run: {test}" if test else ""
+
+    def listing(items: list[str]) -> str:
+        return ", ".join(f"`{i}`" for i in items) if items else "none"
+
+    return ("\n\n---\n**Recorded from this task's tool calls** (not written by the model)\n"
+            f"- Files written: {listing(result.get('files_written') or [])}\n"
+            f"- File commands / python3 runs: {listing(result.get('file_commands') or [])}\n"
+            f"- Last test run: {result.get('last_test_status') or 'not run'}")
+
+
 def status_markdown(s: dict[str, Any]) -> str:
     lines = [f"### Actor `{s['actor_id']}` — **{s['status']}**",
              f"- Pod: `{s['pod_name'] or '—'}` on node `{s['node_name'] or '—'}`, "
@@ -164,8 +179,7 @@ def build_page(service: KubeAgentService) -> gr.Blocks:
                     result = task["result"] or {}
                     reply = (f"**{task['status']}** — {result.get('reply') or ''}"
                              + (f"\n\nError: {task['error']}" if task["error"] else "")
-                             + (f"\n\nLast test run: {result['last_test_status']}"
-                                if result.get("last_test_status") else ""))
+                             + activity_markdown(result))
                 else:
                     reply = f"_Task {task['status'].lower()}…_"
         return (status_markdown(status), reply, tool_rows(task_events),

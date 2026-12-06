@@ -7,11 +7,16 @@ step boundary at which the runner can commit a paired workflow/workspace recover
 point (P4a) before the next LLM step starts.
 
 The system prompt is not part of the code: it is read from ``agent.system_prompt_file``
-(default ``config/prompts/system.md``) when each task starts.
+(default ``config/prompts/system.md``) when each task starts. Every LLM call appends a
+record of what the *current* task actually did (``agent.task_status_prompt_file``), built
+from the durable tool results, so the model does not mistake earlier tasks' changes in the
+conversation history for its own.
 """
 
 from __future__ import annotations
 
+import shlex
+from string import Template
 from typing import Annotated, Any, TypedDict
 
 from langchain_core.language_models import BaseChatModel
@@ -21,6 +26,58 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
 
 from kubeagent.agent.tools import SandboxTools
+
+FILE_COMMANDS = frozenset({"rm", "mv", "cp", "mkdir"})
+
+
+def task_activity(messages: list[AnyMessage]) -> dict[str, Any]:
+    """What the current task (since the latest human message) actually executed.
+
+    Derived only from tool results, never from model text: files written by write_file,
+    successful file commands, python3 runs (which may also change files) and the status
+    of the last run_tests call. Policy-denied and unexecuted calls are not counted.
+    """
+    last_human = max((i for i, m in enumerate(messages) if m.type == "human"), default=-1)
+    calls: dict[str, dict[str, Any]] = {}
+    tools = 0
+    written: list[str] = []
+    commands: list[str] = []
+    last_test = None
+    for message in messages[last_human + 1:]:
+        if isinstance(message, AIMessage):
+            calls.update({c["id"]: c for c in message.tool_calls})
+            continue
+        if not isinstance(message, ToolMessage):
+            continue
+        call = calls.get(message.tool_call_id)
+        artifact = message.artifact if isinstance(message.artifact, dict) else {}
+        if call is None or not artifact.get("executed"):
+            continue
+        tools += 1
+        ok = artifact.get("status") == "SUCCESS"
+        name, args = call["name"], call.get("args") or {}
+        if name == "write_file" and ok and args.get("path") not in written:
+            written.append(str(args.get("path")))
+        elif name == "run_command" and isinstance(args.get("argv"), list) and args["argv"]:
+            argv = [str(a) for a in args["argv"]]
+            if (argv[0] in FILE_COMMANDS and ok) or (
+                    argv[0] == "python3" and argv[1:3] != ["-m", "pytest"]):
+                commands.append(shlex.join(argv))
+        elif name == "run_tests":
+            last_test = artifact.get("status")
+    return {"tools_executed": tools, "files_written": written, "file_commands": commands,
+            "last_test_status": last_test}
+
+
+def render_task_status(template: str, activity: dict[str, Any]) -> str:
+    def listing(items: list[str]) -> str:
+        return ", ".join(items) if items else "none"
+
+    return Template(template).safe_substitute(
+        tools=activity["tools_executed"],
+        files_written=listing(activity["files_written"]),
+        file_commands=listing(activity["file_commands"]),
+        last_test=activity["last_test_status"] or "not run")
 
 
 class AgentState(TypedDict):
@@ -57,7 +114,8 @@ TOOL_SCHEMAS = _tool_schemas()
 
 
 def build_graph(model: BaseChatModel, tools: SandboxTools, *, system_prompt: str,
-                max_steps: int, checkpointer: Any, on_tool_result: Any = None):
+                task_status_prompt: str = "", max_steps: int, checkpointer: Any,
+                on_tool_result: Any = None):
     bound = model.bind_tools(TOOL_SCHEMAS)
 
     def agent_node(state: AgentState) -> dict[str, Any]:
@@ -65,7 +123,11 @@ def build_graph(model: BaseChatModel, tools: SandboxTools, *, system_prompt: str
         if steps >= max_steps:
             return {"messages": [AIMessage(content=f"Stopped: step budget of {max_steps} "
                                            "LLM steps exhausted.")], "steps": steps}
-        response = bound.invoke([SystemMessage(content=system_prompt), *state["messages"]])
+        system = system_prompt
+        if task_status_prompt:
+            record = render_task_status(task_status_prompt, task_activity(state["messages"]))
+            system = f"{system_prompt}\n\n{record}"
+        response = bound.invoke([SystemMessage(content=system), *state["messages"]])
         return {"messages": [response], "steps": steps + 1}
 
     def tools_node(state: AgentState) -> dict[str, Any]:

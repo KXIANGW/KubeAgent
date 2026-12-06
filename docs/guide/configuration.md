@@ -57,6 +57,7 @@ llm:
 | `llm.scripted_traces` | true | 開頭為 `[trace:<name>]` 的 prompt 改用固定腳本 |
 | `agent.max_steps` | 16 | 每個任務的 LLM 步數上限，不能小於最長的固定腳本（14 步） |
 | `agent.system_prompt_file` | config/prompts/system.md | system prompt 檔案，相對路徑以 repo 根目錄為準 |
+| `agent.task_status_prompt_file` | config/prompts/task_status.md | 每次 LLM 呼叫附加的任務紀錄範本 |
 | `actor.count` | 3 | Actor 數量，上限 5 |
 | `sandbox.slots` | 2 | 同時存在的 sandbox Pod 數，上限 3 |
 | `sandbox.runtime` | gvisor | `gvisor`，或 `runc`（只用於比較） |
@@ -72,13 +73,18 @@ Actor 最多 5 個、slot 最多 3 個、每個 Actor 一次只處理一個任�
 
 `postgres.port` 與 `s3.port` 是 kind 的 port mapping，修改後必須重建 cluster。
 
-### System prompt
+### Prompt
 
-Agent 的 system prompt 放在 `config/prompts/system.md`，程式中沒有寫死的版本。
+| 檔案 | 用途 |
+|---|---|
+| `config/prompts/system.md` | Agent 的 system prompt |
+| `config/prompts/task_status.md` | 任務紀錄範本。每次呼叫 LLM 時，平台依本任務的工具結果填入 `$tools`、`$files_written`、`$file_commands`、`$last_test`，接在 system prompt 後面 |
+
+任務紀錄讓模型分得出哪些修改是這次做的、哪些是對話歷史中之前的任務做的。同一份紀錄也存進任務結果（`files_written`、`file_commands`、`tools_executed`、`last_test_status`），UI 在回覆下方另外顯示。
 
 - 每個任務開始時重新讀取，修改後不用重啟 `make serve`，下一個任務就會套用。
 - 檔案不存在或內容為空時，任務直接失敗，不會改用其他 prompt。
-- 想試自己的版本又不改共用檔：複製一份，在 `.env` 設定 `KUBEAGENT_AGENT_SYSTEM_PROMPT_FILE=/path/my-prompt.md`。
+- 想試自己的版本又不改共用檔：複製一份，在 `.env` 設定 `KUBEAGENT_AGENT_SYSTEM_PROMPT_FILE=/path/my-prompt.md`（任務紀錄範本用 `KUBEAGENT_AGENT_TASK_STATUS_PROMPT_FILE`）。
 - 固定腳本（`scripted` 或 `[trace:...]`）不讀 prompt 內容，所以修改 prompt 不影響測試結果；效果要用 live 模型確認。
 
 ## .env

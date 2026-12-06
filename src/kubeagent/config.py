@@ -113,6 +113,8 @@ class Settings(BaseSettings):
     agent_max_steps: int = Field(default=20, ge=1, le=200)
     # System prompt text file; relative paths are resolved against the repository root.
     agent_system_prompt_file: str = "config/prompts/system.md"
+    # Template for the per-task record appended to the system prompt ($placeholders).
+    agent_task_status_prompt_file: str = "config/prompts/task_status.md"
 
     # --- Cluster identity (project-scoped; never default to other contexts) ---
     cluster_name: str = "kubeagent"
@@ -226,16 +228,11 @@ class Settings(BaseSettings):
 
     def agent_system_prompt(self) -> str:
         """Read the system prompt file (each call reads the file again)."""
-        path = Path(self.agent_system_prompt_file).expanduser()
-        if not path.is_absolute():
-            path = REPO_ROOT / path
-        try:
-            text = path.read_text(encoding="utf-8").strip()
-        except OSError as exc:
-            raise ValueError(f"cannot read system prompt file {path}: {exc}") from exc
-        if not text:
-            raise ValueError(f"system prompt file {path} is empty")
-        return text
+        return _read_prompt(self.agent_system_prompt_file)
+
+    def agent_task_status_prompt(self) -> str:
+        """Read the task record template (each call reads the file again)."""
+        return _read_prompt(self.agent_task_status_prompt_file)
 
     def llm_api_key(self) -> SecretStr | None:
         """API key of the selected provider (``KUBEAGENT_<PROVIDER>_API_KEY``)."""
@@ -247,6 +244,20 @@ class Settings(BaseSettings):
         return [s.get_secret_value() for s in (
             self.database_url, self.postgres_password, self.s3_access_key, self.s3_secret_key,
             self.google_api_key, self.anthropic_api_key) if s is not None]
+
+
+def _read_prompt(name: str) -> str:
+    """Read a prompt file; relative paths are resolved against the repository root."""
+    path = Path(name).expanduser()
+    if not path.is_absolute():
+        path = REPO_ROOT / path
+    try:
+        text = path.read_text(encoding="utf-8").strip()
+    except OSError as exc:
+        raise ValueError(f"cannot read prompt file {path}: {exc}") from exc
+    if not text:
+        raise ValueError(f"prompt file {path} is empty")
+    return text
 
 
 # ---------------------------------------------------------------------------- YAML source

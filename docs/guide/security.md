@@ -49,5 +49,5 @@
 - 單一 controller，沒有 HA；啟動時的 reconcile 很簡化，遇到不明的 Pod 或 slot 會隔離（quarantine），不會重用。
 - 節點故障必須同時滿足 probe 連續失敗、Node Lease 過期、API 可連線，才會判定（kind worker 被 pause 時約 27 秒）。不處理任意的網路分割。被強制刪除的 Pod 物件，controller 會視為已經停止。
 - Workspace 沒有「還原到之前某一步」的功能；誤刪的檔案無法從 UI 救回。
-- Live LLM 可能把對話歷史中先前的修改說成這次完成的。判斷實際做了什麼，看 Tool Call Log，不看回覆文字。
+- Live LLM 的回覆仍是模型產生的文字。每次呼叫都附上本任務的工具紀錄，實測後模型不再把之前任務的修改說成這次做的，但不保證每次都正確。判斷實際做了什麼，看回覆下方的「Recorded from this task's tool calls」或 Tool Call Log。`python3` 執行的程式也可能改檔案，紀錄只列出指令，不列出檔案。
 - Gemini 免費方案送出的內容可能被 Google 用於改善產品，只能使用專案內建的範例程式。

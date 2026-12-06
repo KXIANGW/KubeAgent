@@ -34,7 +34,8 @@ llm:
 
 agent:
   max_steps: 16                 # LLM steps per task: bounds live calls; >= longest scripted trace (14)
-  system_prompt_file: config/prompts/system.md   # read again at the start of every task
+  system_prompt_file: config/prompts/system.md          # read again at the start of every task
+  task_status_prompt_file: config/prompts/task_status.md  # per-task record added to the system prompt
 
 actor:
   count: 3                      # default 3, max 5

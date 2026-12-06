@@ -8,10 +8,10 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from langchain_core.language_models import BaseChatModel
-from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from langchain_core.messages import HumanMessage
 from langgraph.checkpoint.memory import InMemorySaver
 
-from kubeagent.agent.graph import build_graph, final_text
+from kubeagent.agent.graph import build_graph, final_text, task_activity
 from kubeagent.agent.tools import SandboxTools, ToolResult
 from kubeagent.checkpoint.archive import CanonicalArchive, canonicalize_archive
 from kubeagent.runtime.runner import SandboxLost, StaleAssignment, TaskContext, TaskOutcome
@@ -74,20 +74,6 @@ class SeedLifecycle:
         return None
 
 
-def _last_test_status(messages: list[Any]) -> str | None:
-    """Status of the last run_tests call of the current task (from durable messages)."""
-    last_human = max((i for i, m in enumerate(messages) if m.type == "human"), default=-1)
-    names: dict[str, str] = {}
-    status = None
-    for message in messages[last_human + 1:]:
-        if isinstance(message, AIMessage):
-            names.update({c["id"]: c["name"] for c in message.tool_calls})
-        elif isinstance(message, ToolMessage) and names.get(message.tool_call_id) == "run_tests":
-            artifact = message.artifact if isinstance(message.artifact, dict) else {}
-            status = artifact.get("status")
-    return status
-
-
 def _stream_last(graph: Any, graph_input: Any, config: dict[str, Any]) -> dict[str, Any]:
     """Run until the next interrupt/end; return the exact checkpoint this run produced."""
     last = None
@@ -107,7 +93,8 @@ class AgentRunner:
         self.secrets = secrets or []
 
     def run(self, ctx: TaskContext) -> TaskOutcome:
-        system_prompt = ctx.settings.agent_system_prompt()  # re-read per task
+        system_prompt = ctx.settings.agent_system_prompt()  # prompt files: re-read per task
+        task_status_prompt = ctx.settings.agent_task_status_prompt()
         model: BaseChatModel = self.model_factory(ctx)
         tools = SandboxTools(ctx, secrets=self.secrets)
         dirty = {"value": False}  # a tool ran since the last committed recovery point
@@ -123,6 +110,7 @@ class AgentRunner:
             config = {"configurable": {"thread_id": f"{ctx.actor_id}:{ctx.task_id}"}}
             rp = None
         graph = build_graph(model, tools, system_prompt=system_prompt,
+                            task_status_prompt=task_status_prompt,
                             max_steps=ctx.settings.agent_max_steps,
                             checkpointer=checkpointer, on_tool_result=on_tool)
         try:
@@ -177,9 +165,10 @@ class AgentRunner:
         messages = values["messages"]
         reply = final_text(messages)
         exhausted = reply.startswith("Stopped: step budget")
+        # Recorded from tool results (not model text): what this task actually did.
+        activity = task_activity(messages)
         return TaskOutcome(
             success=not exhausted,
-            result={"reply": reply, "llm_steps": values.get("steps", 0),
-                    "last_test_status": _last_test_status(messages)},
+            result={"reply": reply, "llm_steps": values.get("steps", 0), **activity},
             error="step budget exhausted" if exhausted else None,
         )

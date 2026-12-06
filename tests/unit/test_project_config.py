@@ -169,8 +169,10 @@ def test_graph_sends_the_given_system_prompt():
             return super()._generate(messages, *args, **kwargs)
 
     graph = build_graph(Recording(turns=[{"content": "done"}]), tools=None,
-                        system_prompt="PROMPT FROM FILE", max_steps=2,
+                        system_prompt="PROMPT FROM FILE",
+                        task_status_prompt="files: $files_written", max_steps=2,
                         checkpointer=InMemorySaver())
     graph.invoke({"messages": [HumanMessage("hi")], "steps": 0},
                  {"configurable": {"thread_id": "t"}})
-    assert seen[0][0].type == "system" and seen[0][0].content == "PROMPT FROM FILE"
+    assert seen[0][0].type == "system"
+    assert seen[0][0].content == "PROMPT FROM FILE\n\nfiles: none"
