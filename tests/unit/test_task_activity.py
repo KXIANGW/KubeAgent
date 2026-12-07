@@ -46,6 +46,7 @@ def test_activity_covers_only_the_current_task_and_executed_tools():
         "tools_executed": 7,  # the policy-denied rm is not counted
         "files_written": ["notes.md"],  # calc.py was written by the earlier task
         "file_commands": ["mv a.py b.py", "python3 gen.py"],
+        "denied_calls": ["rm -rf /"],
         "last_test_status": "SUCCESS",
     }
 
@@ -60,7 +61,8 @@ def test_task_without_changes_reports_none():
     template = load_settings(config_file=DEFAULT_CONFIG_FILE).agent_task_status_prompt()
     text = render_task_status(template, activity)
     assert "Files written by write_file in this task: none" in text
-    assert "Last test run in this task: SUCCESS" in text
+    assert "Last test run in this task: passed" in text
+    assert "(not executed): none" in text
     assert "$" not in text
 
 

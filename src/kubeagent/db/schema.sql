@@ -53,6 +53,10 @@ CREATE TABLE IF NOT EXISTS tasks (
 -- One Actor processes exactly one task at a time.
 CREATE UNIQUE INDEX IF NOT EXISTS tasks_one_active_per_actor
     ON tasks (actor_id) WHERE status IN ('PENDING', 'RUNNING');
+-- 'files': a workspace edit/upload from the UI, run by the Actor like any task so it is
+-- fenced and committed as a recovery point. payload holds the files until it finishes.
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS kind text NOT NULL DEFAULT 'agent';
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS payload jsonb;
 
 CREATE TABLE IF NOT EXISTS worker_slots (
     slot_id        integer PRIMARY KEY CHECK (slot_id BETWEEN 1 AND 3),

@@ -21,8 +21,10 @@ from __future__ import annotations
 import hashlib
 import io
 import logging
+import threading
 import time
 import uuid
+from collections import OrderedDict
 from typing import Any
 
 import boto3
@@ -123,6 +125,8 @@ class CheckpointManager:
         self.saver = PostgresSaver(self.saver_pool)  # type: ignore[arg-type]
         self.saver.setup()
         self.fail_next: str | None = None  # fault injection hook for tests: upload|commit
+        self._archives: OrderedDict[str, CanonicalArchive] = OrderedDict()  # sha256 -> archive
+        self._archives_lock = threading.Lock()
 
     def close(self) -> None:
         self.saver_pool.close()
@@ -136,7 +140,41 @@ class CheckpointManager:
                 "ON a.current_recovery_point_id = rp.rp_id WHERE a.actor_id=%s",
                 (actor_id,)).fetchone()
 
+    def committed_workspace(self, actor_id: str
+                            ) -> tuple[dict[str, Any] | None, CanonicalArchive]:
+        """The Actor's committed workspace: (recovery point, archive), or (None, seed).
+
+        Read-only view for the file panel; the archive is checksum-verified and
+        re-validated like a restore, and cached by its sha256 (objects are immutable).
+        """
+        rp = self.current_rp(actor_id)
+        if rp is None:
+            return None, self.seed
+        with self._archives_lock:
+            cached = self._archives.get(rp["workspace_sha256"])
+            if cached is not None:
+                self._archives.move_to_end(rp["workspace_sha256"])
+                return rp, cached
+        archive = self._load_archive(rp)
+        with self._archives_lock:
+            self._archives[archive.sha256] = archive
+            while len(self._archives) > 16:
+                self._archives.popitem(last=False)
+        return rp, archive
+
     # ------------------------------------------------------------------ WorkflowRecovery
+
+    def start_workflow(self, config: dict[str, Any]) -> dict[str, Any]:
+        """Store an empty workflow checkpoint on ``config``'s thread and return its exact
+        config: a workspace edit before the first agent task still needs a checkpoint ID
+        to pair with. The next agent task starts its conversation from it."""
+        from langgraph.checkpoint.base import empty_checkpoint
+
+        conf = config["configurable"]
+        return self.saver.put(
+            {"configurable": {"thread_id": conf["thread_id"],
+                              "checkpoint_ns": conf.get("checkpoint_ns", "")}},
+            empty_checkpoint(), {"source": "input", "step": -1, "parents": {}}, {})
 
     def graph_config(self, ctx: TaskContext) -> tuple[dict[str, Any], dict[str, Any] | None]:
         """Config for the agent graph: committed thread + exact checkpoint ID, never latest."""

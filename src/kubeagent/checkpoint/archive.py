@@ -188,6 +188,24 @@ def _read_exact(fileobj: BinaryIO, size: int) -> bytes:
     return b"".join(chunks)
 
 
+def read_members(data: bytes) -> tuple[dict[str, bytes], set[str]]:
+    """Files (path -> bytes) and directories of a *canonical* archive, read in memory.
+
+    Only use on archives produced by ``canonicalize_archive`` (regular files and
+    directories with validated relative paths); nothing is extracted to disk.
+    """
+    files: dict[str, bytes] = {}
+    dirs: set[str] = set()
+    with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as tar:
+        for member in tar:
+            if member.isdir():
+                dirs.add(member.name)
+            elif member.isreg():
+                fileobj = tar.extractfile(member)
+                files[member.name] = fileobj.read() if fileobj else b""
+    return files, dirs
+
+
 def empty_archive() -> CanonicalArchive:
     """Canonical archive of an empty workspace (initial recovery point)."""
     out = io.BytesIO()

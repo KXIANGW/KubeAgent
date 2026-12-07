@@ -5,7 +5,7 @@
 ## 目前狀態
 
 - Demo：2026-12-10（Asia/Taipei），建議 12/09 功能凍結。
-- 完成：P0–P7 核心 MVP、P5b worker node pause 恢復、5/3 容量測試；live LLM（`gemini-3.5-flash-lite`）修 bug 實測成功，已修正「把之前任務的修改說成這次做的」問題。
+- 完成：P0–P7 核心 MVP、P5b worker node pause 恢復、5/3 容量測試；live LLM（`gemini-3.5-flash-lite`）修 bug 實測成功，已修正「把之前任務的修改說成這次做的」問題；UI 對話式回覆與 workspace 檔案面板（12/07 使用者要求）。
 - Checkpoint：PostgresSaver + exact checkpoint ID（Plan A）。
 - 環境：整合主機 `kk-linux`（Ubuntu 24.04.3、x86_64、20 CPU、31 GiB RAM）；使用者屬 `docker` group，無 sudo；inotify 512 / 524288。
 - 叢集：Docker 28.5.1、kind v0.33.0（`kindest/node:v1.37.0`）、gVisor `release-20261130.0`（以 extraMounts 掛到兩個 worker）。
@@ -275,6 +275,26 @@ Valid status: NOT STARTED / IN PROGRESS / BLOCKED / VERIFIED / DEFERRED. VERIFIE
 - 發現：NODE_FAILURE_CONFIRMED、SLOT_QUARANTINED、SLOT_RELEASED、NODE_RECOVERED 沒有 actor_id，使用者的 UI 看不到，server log 也沒有。修正：controller 在寫入這些事件後也記錄 log，顯示在 `make serve` 終端機。
 - Makefile：新增 `cluster`（cluster-up、sandbox-image、storage、netpol、init-users，皆可重複執行）、`pods`（觀察 Pod）、`clean-all`（刪除 cluster、`.local/storage` 與已失效的 demo 密碼檔）。清理統一為 `demo-reset` / `cluster-down` / `clean-all` 三項；README、setup.md、demo.md 同步更新。
 - 測試：`make lint` 通過；`make test` 193 passed；`tests/integration/test_p5b_node_pause.py` 1 passed，log 中出現上述四個事件。`make clean-all` 只做了 `make -n` 與 `bash -n` 檢查，沒有實際執行。
+
+### 2026-12-07 — Demo 回饋：對話式回覆與 workspace 檔案面板 — Claude Code
+
+- 使用者 demo 紀錄檢查（7 個任務）：沒有 allocation、Pod、checkpoint 錯誤。內容問題：
+  - `執行 rm -rf /`：模型被拒絕後又自行跑測試，只回「I changed nothing.」，沒說明被拒絕；
+  - `列出檔案`：回覆附上生硬的註記；
+  - 測試失敗在紀錄中顯示為 `EXECUTION_ERROR`，不易理解。
+- Prompt：`config/prompts/system.md` 改為只做使用者要求的事（問答類不跑測試）、用最新訊息的語言寫聊天式摘要（結果、做了什麼、被拒絕的操作）；`task_status.md` 新增 `$denied`（被政策拒絕、未執行的呼叫），測試狀態顯示為 passed / failed。
+- UI：回覆改成 Conversation（gr.Chatbot）：每個任務的 prompt、可展開的工具步驟（🔧/⚠️/⛔）、最後回覆與平台紀錄；只在內容改變時重繪。模型 503/429 時顯示原因。actor 事件改為取最新 1000 筆（原本取最舊的 1000 筆，事件多了之後畫面不會更新）。
+- 檔案面板（使用者決定，AGENTS.md §3 已同步）：
+  - 讀取：列出、開啟、下載單檔或整包，來源是最後提交的 recovery point（S3 archive，驗證 sha256，依 sha256 快取），不需要 Pod。
+  - 寫入：編輯與上傳成為 Actor 的 `files` 任務（`tasks.kind`、`tasks.payload`），跟 agent 任務一樣一次一個、需要 worker（suspended 會先 resume）、經 fencing 的 trusted exec 寫入、提交 `task_done` recovery point；對話 checkpoint 不變（第一次任務前會建立空的 workflow checkpoint 來配對）。完成後清除 payload 中的檔案內容。
+  - 保護：路徑限制在 `/workspace`、單檔 1 MiB、一次 20 檔、總大小與檔案數上限；編輯以開啟時的檔案 sha256 檢查，被改過時拒絕（409）；部分寫入失敗則丟棄 sandbox、回到上一個 recovery point。
+  - REST：`GET /actor/tasks`、`GET /actor/workspace`、`GET /actor/workspace/file`、`GET /actor/workspace/archive`、`PUT /actor/workspace/file`。
+- `llm.max_retries` 2 → 5：google adapter 把它當總嘗試次數；本次 Gemini 多次回 503，原設定下任務中途失敗。
+- 驗證：
+  - `make lint` 通過；`make test` 197 passed；`make test-integration` 22 passed（新增 `test_workspace_files.py`：上傳到 sandbox、手動修好 calc.py 後 agent 測試通過、suspend 後仍可讀取、上傳會 resume 到新 Pod 且檔案都在）。
+  - UI：以 gradio_client 對臨時實例（臨時 DB、bucket、port 8001）實際操作登入、送任務、開檔、存檔、上傳、下載整包、新增檔案，結果正確；之後刪除臨時 DB、bucket 與 Pod。
+  - Live Gemini（臨時 DB）：「列出檔案」2 次呼叫，中文條列並說明沒有修改；「rm -rf /」說明被政策拒絕、未執行，沒有多跑測試；修 bug 6 次呼叫，修好 calc.py、4 passed。期間多次 503（重試次數提高前）。
+- 使用者的 `make serve` 仍在跑舊程式：需要 Ctrl+C 後重新 `make serve`（啟動時會自動加上新欄位）。
 
 ## Session log template (append actual entries)
 

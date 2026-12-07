@@ -35,6 +35,7 @@ flowchart LR
 | Recovery point | 每個工具步驟完成後，把 LangGraph checkpoint ID 與 workspace 封存檔放在同一個 transaction 中提交 |
 | 故障恢復 | 以 Pod watch 偵測 Pod 消失，以 exec probe 加上 Node Lease 偵測節點停止回應；用 epoch fencing 拒絕舊 Pod 的結果，並在新 Pod 從最後提交的步驟繼續 |
 | 隔離 | gVisor、non-root、唯讀 rootfs、drop ALL capabilities、不掛 SA token、預設拒絕所有網路，並以 allowlist 檢查指令 |
+| UI | 對話式回覆（工具步驟可展開）、Tool Call Log、安全事件、Actor 狀態；檔案面板可開啟、編輯、上傳、下載自己 workspace 的檔案，寫入同樣由 Actor 執行並提交 recovery point |
 
 技術：Python 3.12、LangChain/LangGraph、FastAPI、Gradio、PostgreSQL、RustFS、kind、gVisor。
 

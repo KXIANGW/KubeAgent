@@ -28,7 +28,7 @@ llm:
       provider: scripted
   max_tokens: 4096              # output cap per LLM call
   timeout_seconds: 120
-  max_retries: 2                # on 429/503, with backoff
+  max_retries: 5                # attempts on 429/503, exponential backoff (rides out short overloads)
   requests_per_minute: 10       # client-side throttle for all Actors together (0 = off)
   scripted_traces: true         # "[trace:<name>]" prompts use the scripted model
 

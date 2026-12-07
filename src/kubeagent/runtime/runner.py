@@ -31,6 +31,8 @@ class TaskContext:
     node_name: str | None
     is_current: Callable[[], bool]
     emit: Callable[[str, dict[str, Any]], None] = field(default=lambda _t, _p: None)
+    kind: str = "agent"  # agent | files (workspace edit/upload from the UI)
+    payload: dict[str, Any] | None = None
 
     def ensure_current(self) -> None:
         if not self.is_current():

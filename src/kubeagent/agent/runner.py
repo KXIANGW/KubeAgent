@@ -93,6 +93,10 @@ class AgentRunner:
         self.secrets = secrets or []
 
     def run(self, ctx: TaskContext) -> TaskOutcome:
+        if getattr(ctx, "kind", "agent") == "files":  # UI workspace edit: no model involved
+            from kubeagent.agent.fileops import WorkspaceFileOps
+
+            return WorkspaceFileOps(self.recovery, secrets=self.secrets).run(ctx)
         system_prompt = ctx.settings.agent_system_prompt()  # prompt files: re-read per task
         task_status_prompt = ctx.settings.agent_task_status_prompt()
         model: BaseChatModel = self.model_factory(ctx)

@@ -52,7 +52,7 @@ llm:
 |---|---|---|
 | `llm.max_tokens` | 4096 | 每次 LLM 呼叫的輸出上限 |
 | `llm.timeout_seconds` | 120 | 單次呼叫的 timeout |
-| `llm.max_retries` | 2 | 遇到 429 或 503 時的重試次數 |
+| `llm.max_retries` | 5（程式預設 2） | 遇到 429 或 503 時的總嘗試次數，間隔指數增加 |
 | `llm.requests_per_minute` | 10 | 所有 Actor 合計的每分鐘請求上限，0 代表不限 |
 | `llm.scripted_traces` | true | 開頭為 `[trace:<name>]` 的 prompt 改用固定腳本 |
 | `agent.max_steps` | 16 | 每個任務的 LLM 步數上限，不能小於最長的固定腳本（14 步） |
@@ -78,7 +78,7 @@ Actor 最多 5 個、slot 最多 3 個、每個 Actor 一次只處理一個任�
 | 檔案 | 用途 |
 |---|---|
 | `config/prompts/system.md` | Agent 的 system prompt |
-| `config/prompts/task_status.md` | 任務紀錄範本。每次呼叫 LLM 時，平台依本任務的工具結果填入 `$tools`、`$files_written`、`$file_commands`、`$last_test`，接在 system prompt 後面 |
+| `config/prompts/task_status.md` | 任務紀錄範本。每次呼叫 LLM 時，平台依本任務的工具結果填入 `$tools`、`$files_written`、`$file_commands`、`$denied`、`$last_test`，接在 system prompt 後面 |
 
 任務紀錄讓模型分得出哪些修改是這次做的、哪些是對話歷史中之前的任務做的。同一份紀錄也存進任務結果（`files_written`、`file_commands`、`tools_executed`、`last_test_status`），UI 在回覆下方另外顯示。
 

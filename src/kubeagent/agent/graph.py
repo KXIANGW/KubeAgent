@@ -34,14 +34,15 @@ def task_activity(messages: list[AnyMessage]) -> dict[str, Any]:
     """What the current task (since the latest human message) actually executed.
 
     Derived only from tool results, never from model text: files written by write_file,
-    successful file commands, python3 runs (which may also change files) and the status
-    of the last run_tests call. Policy-denied and unexecuted calls are not counted.
+    successful file commands, python3 runs (which may also change files), calls refused by
+    the policy (not executed) and the status of the last run_tests call.
     """
     last_human = max((i for i, m in enumerate(messages) if m.type == "human"), default=-1)
     calls: dict[str, dict[str, Any]] = {}
     tools = 0
     written: list[str] = []
     commands: list[str] = []
+    denied: list[str] = []
     last_test = None
     for message in messages[last_human + 1:]:
         if isinstance(message, AIMessage):
@@ -51,11 +52,15 @@ def task_activity(messages: list[AnyMessage]) -> dict[str, Any]:
             continue
         call = calls.get(message.tool_call_id)
         artifact = message.artifact if isinstance(message.artifact, dict) else {}
-        if call is None or not artifact.get("executed"):
+        if call is None:
+            continue
+        name, args = call["name"], call.get("args") or {}
+        if artifact.get("status") == "POLICY_DENIED":
+            denied.append(call_summary(name, args))
+        if not artifact.get("executed"):
             continue
         tools += 1
         ok = artifact.get("status") == "SUCCESS"
-        name, args = call["name"], call.get("args") or {}
         if name == "write_file" and ok and args.get("path") not in written:
             written.append(str(args.get("path")))
         elif name == "run_command" and isinstance(args.get("argv"), list) and args["argv"]:
@@ -66,7 +71,24 @@ def task_activity(messages: list[AnyMessage]) -> dict[str, Any]:
         elif name == "run_tests":
             last_test = artifact.get("status")
     return {"tools_executed": tools, "files_written": written, "file_commands": commands,
-            "last_test_status": last_test}
+            "denied_calls": denied, "last_test_status": last_test}
+
+
+def call_summary(name: str, args: dict[str, Any]) -> str:
+    if name == "run_command" and isinstance(args.get("argv"), list):
+        return shlex.join(str(a) for a in args["argv"])
+    if args.get("path"):
+        return f"{name} {args['path']}"
+    return name
+
+
+TEST_STATUS_TEXT = {"SUCCESS": "passed", "EXECUTION_ERROR": "failed", "TIMEOUT": "timed out"}
+
+
+def test_status_text(status: str | None) -> str:
+    if status is None:
+        return "not run"
+    return TEST_STATUS_TEXT.get(status, status)
 
 
 def render_task_status(template: str, activity: dict[str, Any]) -> str:
@@ -77,7 +99,8 @@ def render_task_status(template: str, activity: dict[str, Any]) -> str:
         tools=activity["tools_executed"],
         files_written=listing(activity["files_written"]),
         file_commands=listing(activity["file_commands"]),
-        last_test=activity["last_test_status"] or "not run")
+        denied=listing(activity.get("denied_calls") or []),
+        last_test=test_status_text(activity["last_test_status"]))
 
 
 class AgentState(TypedDict):

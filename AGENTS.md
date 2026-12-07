@@ -32,7 +32,7 @@
 - Idle timeout 固定預設 60 秒（部署參數可調）；從任務結束且無待執行請求時計算。等待 LLM 或測試仍是 Running。
 - 使用 LangChain + LangGraph + PostgreSQL；PostgreSQL 管理 Actor、FIFO Allocation Queue、workflow checkpoint 及 durable events；RustFS (S3-compatible) 保存 workspace archive。P4a 優先 PostgresSaver + exact checkpoint ID；60 分鐘 PoC 未通過可切換 SPEC 8.4 核准的 JSONB workflow state adapter，仍須配對 committed workspace，禁止只存 messages 或 latest recovery。不使用 Redis、Kafka、RabbitMQ。
 - 自製 Python Runtime Controller；不使用現成 Agent Substrate Runtime / Agent Sandbox Controller。gVisor 是目標 Sandbox；runc 是 baseline。先實測 kindnet NetworkPolicy，只有失敗才考慮 Calico。
-- 僅 Python coding workload；單頁 Gradio + FastAPI，只含任務輸入、Agent 回覆、Tool Call Log、安全事件、Actor Status。不要做 Settings、IDE、Dashboard、額外 Workspace Explorer。
+- 僅 Python coding workload；單頁 Gradio + FastAPI，只含任務輸入、對話式 Agent 回覆、Tool Call Log、安全事件、Actor Status，以及使用者自己 workspace 的檔案面板（2026-12-07 使用者決定：列出、開啟、編輯、上傳、下載；寫入必須經由該 Actor 執行並提交 recovery point）。不要做 Settings、IDE、Dashboard。
 - 不保存 RAM、process、rootfs，不支援背景程序、持續 REPL 或 transparent migration。只恢復已提交的 workflow/workspace recovery point。
 - 每次跨 Actor 分配皆用乾淨 Pod；第一版不重用舊 Pod，也不預建 warm pool。使用受限的 Python 工具，不直接允許任意 shell 字串。
 - Argo CD、Skaffold、Prometheus/Grafana、GitHub Actions/GHCR、Warm Pool、Autoscaling 都是最後有時間才做的延伸功能。不可阻擋 MVP。

@@ -72,6 +72,17 @@ class UnknownUser(Exception):  # noqa: N818
     pass
 
 
+class WorkspaceChanged(Exception):  # noqa: N818
+    """The committed workspace moved on since the user loaded it (stale file edit)."""
+
+    def __init__(self, actor_id: str, rp_id: int | None) -> None:
+        super().__init__(f"workspace of {actor_id} changed (now recovery point {rp_id})")
+        self.rp_id = rp_id
+
+
+ANY_RP = object()  # submit_task: no expectation about the committed recovery point
+
+
 class CapacityError(Exception):
     pass
 
@@ -257,6 +268,8 @@ class RuntimeController:
             node_name=actor["node_name"],
             is_current=lambda: self.epoch_is_current(actor_id, epoch),
             emit=lambda t, p: self.emit(actor_id, task_id or None, epoch, t, p),
+            kind=(task or {}).get("kind") or "agent",
+            payload=(task or {}).get("payload"),
         )
 
     # ------------------------------------------------------------------ public API
@@ -268,8 +281,14 @@ class RuntimeController:
             raise UnknownUser(user_id)
         return row
 
-    def submit_task(self, user_id: str, prompt: str) -> dict[str, Any]:
-        """Accept one task for the user's Actor or raise ActorBusy (HTTP 409)."""
+    def submit_task(self, user_id: str, prompt: str, *, kind: str = "agent",
+                    payload: dict[str, Any] | None = None,
+                    expect_rp: int | None | object = ANY_RP) -> dict[str, Any]:
+        """Accept one task for the user's Actor or raise ActorBusy (HTTP 409).
+
+        ``expect_rp``: refuse with WorkspaceChanged unless the Actor's committed recovery
+        point is still this one (a file edit based on what the user saw).
+        """
         dispatch = None
         with self.db.tx() as conn:
             row = conn.execute("SELECT actor_id FROM actors WHERE user_id=%s",
@@ -284,20 +303,23 @@ class RuntimeController:
             status = A(actor["status"])
             if active or status == A.RUNNING:
                 raise ActorBusy(actor_id, active["task_id"] if active else None, status)
+            if expect_rp is not ANY_RP and actor["current_recovery_point_id"] != expect_rp:
+                raise WorkspaceChanged(actor_id, actor["current_recovery_point_id"])
             task_id = uuid.uuid4().hex
+            data = jsonb(payload) if payload is not None else None
             if status == A.IDLE:
                 # Actor still holds its worker: run directly, never re-enter the queue.
                 conn.execute(
-                    "INSERT INTO tasks (task_id, actor_id, prompt, status, attempt, started_at)"
-                    " VALUES (%s,%s,%s,'RUNNING',1,clock_timestamp())",
-                    (task_id, actor_id, prompt))
+                    "INSERT INTO tasks (task_id, actor_id, prompt, kind, payload, status, "
+                    "attempt, started_at) VALUES (%s,%s,%s,%s,%s,'RUNNING',1,clock_timestamp())",
+                    (task_id, actor_id, prompt, kind, data))
                 self._set_status(conn, actor, A.RUNNING, "new task on idle worker")
                 dispatch = (actor_id, task_id, actor["lease_epoch"])
                 mode = "direct"
             else:
                 conn.execute(
-                    "INSERT INTO tasks (task_id, actor_id, prompt) VALUES (%s,%s,%s)",
-                    (task_id, actor_id, prompt))
+                    "INSERT INTO tasks (task_id, actor_id, prompt, kind, payload) "
+                    "VALUES (%s,%s,%s,%s,%s)", (task_id, actor_id, prompt, kind, data))
                 if status in (A.CREATED, A.SUSPENDED, A.FAILED):
                     reason = QueueReason.FIRST_RUN if status == A.CREATED else QueueReason.RESUME
                     self._enqueue(conn, actor, task_id, reason)
@@ -307,7 +329,7 @@ class RuntimeController:
                     # in-flight transition completes.
                     mode = "deferred"
             append_event(conn, "TASK_ACCEPTED", actor_id=actor_id, task_id=task_id,
-                         epoch=actor["lease_epoch"], payload={"mode": mode})
+                         epoch=actor["lease_epoch"], payload={"mode": mode, "kind": kind})
         if dispatch:
             self._submit_job(dispatch[0], self._run_task, *dispatch)
         self._wake.set()
@@ -328,7 +350,9 @@ class RuntimeController:
             return conn.execute("SELECT * FROM tasks WHERE task_id=%s", (task_id,)).fetchone()
 
     def list_events(self, *, actor_id: str | None = None, task_id: str | None = None,
-                    after: int = 0, limit: int = 200) -> list[dict[str, Any]]:
+                    after: int = 0, limit: int = 200, latest: bool = False
+                    ) -> list[dict[str, Any]]:
+        """Events in order; ``latest`` returns the newest ``limit`` instead of the oldest."""
         clauses, values = ["event_id > %s"], [after]
         if actor_id:
             clauses.append("actor_id=%s")
@@ -337,10 +361,19 @@ class RuntimeController:
             clauses.append("task_id=%s")
             values.append(task_id)
         values.append(limit)
+        order = "DESC" if latest else "ASC"
         with self.db.tx() as conn:
-            return conn.execute(
+            rows = conn.execute(
                 f"SELECT * FROM events WHERE {' AND '.join(clauses)} "  # noqa: S608
-                "ORDER BY event_id LIMIT %s", values).fetchall()
+                f"ORDER BY event_id {order} LIMIT %s", values).fetchall()
+        return rows[::-1] if latest else rows
+
+    def list_tasks(self, actor_id: str, limit: int = 20) -> list[dict[str, Any]]:
+        """The Actor's newest ``limit`` tasks, oldest first."""
+        with self.db.tx() as conn:
+            rows = conn.execute("SELECT * FROM tasks WHERE actor_id=%s "
+                                "ORDER BY created_at DESC LIMIT %s", (actor_id, limit)).fetchall()
+        return rows[::-1]
 
     def snapshot(self) -> dict[str, Any]:
         with self.db.tx() as conn:
@@ -781,8 +814,10 @@ class RuntimeController:
                                                    "status": actor["status"]})
                 return
             status = TaskStatus.SUCCEEDED if outcome.success else TaskStatus.FAILED
+            # File contents of a workspace edit are not kept once it has finished.
             conn.execute(
-                "UPDATE tasks SET status=%s, result=%s, error=%s, completed_at=clock_timestamp()"
+                "UPDATE tasks SET status=%s, result=%s, error=%s, completed_at=clock_timestamp(),"
+                " payload=CASE WHEN kind='files' THEN NULL ELSE payload END"
                 " WHERE task_id=%s AND status='RUNNING'",
                 (status.value, jsonb(outcome.result), outcome.error, task_id))
             append_event(conn, f"TASK_{status.value}", actor_id=actor_id, task_id=task_id,

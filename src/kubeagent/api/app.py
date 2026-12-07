@@ -1,12 +1,22 @@
 """FastAPI REST API (PROJECT_SPEC 7) with the single-page Gradio UI mounted at /ui."""
 
 from typing import Annotated, Any
+from urllib.parse import quote
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Query
-from fastapi.responses import JSONResponse, RedirectResponse
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
+from fastapi.responses import JSONResponse, RedirectResponse, Response
 from pydantic import BaseModel, Field
+from starlette.concurrency import run_in_threadpool
 
-from kubeagent.api.service import ActorBusy, AuthError, BadRequest, KubeAgentService, NotFound
+from kubeagent.agent.tools import MAX_WRITE_BYTES
+from kubeagent.api.service import (
+    ActorBusy,
+    AuthError,
+    BadRequest,
+    KubeAgentService,
+    NotFound,
+    WorkspaceChangedError,
+)
 
 
 class LoginRequest(BaseModel):
@@ -39,6 +49,10 @@ def create_app(service: KubeAgentService, *, with_ui: bool = True,
     @app.exception_handler(NotFound)
     async def not_found(_request: Any, exc: NotFound) -> JSONResponse:
         return JSONResponse({"detail": str(exc)}, status_code=404)
+
+    @app.exception_handler(WorkspaceChangedError)
+    async def workspace_changed(_request: Any, exc: WorkspaceChangedError) -> JSONResponse:
+        return JSONResponse({"detail": str(exc)}, status_code=409)
 
     @app.exception_handler(BadRequest)
     async def bad_request(_request: Any, exc: BadRequest) -> JSONResponse:
@@ -79,6 +93,53 @@ def create_app(service: KubeAgentService, *, with_ui: bool = True,
             raise HTTPException(409, {
                 "error": "actor_busy",
                 "message": "Your Actor is already processing a task; wait until it finishes.",
+                "task_id": exc.task_id, "status": str(exc.status)}) from exc
+
+    @app.get("/actor/tasks")
+    def tasks(user: User, limit: Annotated[int, Query(ge=1, le=100)] = 20
+              ) -> list[dict[str, Any]]:
+        return service.tasks(user, limit)
+
+    # ---- workspace files: the last committed workspace; writes run through the Actor
+
+    def _download(name: str, data: bytes, media_type: str) -> Response:
+        return Response(data, media_type=media_type, headers={
+            "Content-Disposition": f"attachment; filename*=UTF-8''{quote(name)}"})
+
+    @app.get("/actor/workspace")
+    def workspace(user: User) -> dict[str, Any]:
+        return service.workspace(user)
+
+    @app.get("/actor/workspace/file")
+    def workspace_file(user: User, path: str) -> Response:
+        return _download(path.rsplit("/", 1)[-1], service.read_workspace_file(user, path),
+                         "application/octet-stream")
+
+    @app.get("/actor/workspace/archive")
+    def workspace_archive(user: User) -> Response:
+        name, data = service.workspace_archive(user)
+        return _download(name, data, "application/gzip")
+
+    @app.put("/actor/workspace/file", status_code=202)
+    async def put_workspace_file(user: User, request: Request, path: str,
+                                 base_sha256: str | None = None) -> dict[str, Any]:
+        """Write one file. ``base_sha256``: sha256 of the version you edited ("none" if the
+        file is new); refused with 409 if the committed file differs."""
+        body = b""
+        async for chunk in request.stream():
+            body += chunk
+            if len(body) > MAX_WRITE_BYTES:
+                raise HTTPException(413, f"file larger than {MAX_WRITE_BYTES} bytes")
+        try:
+            base = None
+            if base_sha256 is not None:
+                base = {path: None if base_sha256 == "none" else base_sha256}
+            return await run_in_threadpool(service.save_workspace_files, user,
+                                           [(path, body)], base, "Save")
+        except ActorBusy as exc:
+            raise HTTPException(409, {
+                "error": "actor_busy",
+                "message": "Your Actor is processing a task; wait until it finishes.",
                 "task_id": exc.task_id, "status": str(exc.status)}) from exc
 
     @app.get("/tasks/{task_id}")

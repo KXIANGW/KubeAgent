@@ -113,7 +113,7 @@ class ToolResult:
         payload["stdout"] = self.stdout[:DISPLAY_LIMIT]
         payload["stderr"] = self.stderr[:DISPLAY_LIMIT]
         payload.pop("output")
-        if self.tool == "write_file":  # do not duplicate file bodies into the event log
+        if self.tool == "write_file" and "content" in self.args:  # no file bodies in events
             payload["args"] = {"path": self.args.get("path"),
                                "bytes": len(str(self.args.get("content", "")).encode())}
         return payload
@@ -276,6 +276,29 @@ class SandboxTools:
         if not result.output:
             result.output = (f"wrote {len(data)} bytes to {rel}" if result.status == "SUCCESS"
                              else self._combined(result))
+        return result
+
+    def write_bytes(self, path: str, data: bytes, call_id: str) -> ToolResult:
+        """Write requested by the *user* from the UI (not a model tool call).
+
+        Same workspace guard and size limit as write_file; binary content is allowed. The
+        TOOL_CALL event is marked ``extra.by = "user"``.
+        """
+        started = time.monotonic()
+        result = ToolResult(call_id, "write_file", {"path": path, "bytes": len(data)},
+                            "SUCCESS", executed=True, rule="user-write",
+                            extra={"by": "user"})
+        try:
+            rel = validate_path(path)
+            if len(data) > MAX_WRITE_BYTES:
+                raise PolicyDenied(f"content exceeds {MAX_WRITE_BYTES} bytes")
+        except PolicyDenied as exc:
+            return self._denied(result, exc.reason, started)
+        result.args["path"] = rel
+        res = self._exec(["python3", "-c", WRITE_SCRIPT, rel, str(MAX_WRITE_BYTES)], stdin=data)
+        result = self._finish(result, res, started)
+        result.output = (f"wrote {len(data)} bytes to {rel}" if result.status == "SUCCESS"
+                         else self._combined(result))
         return result
 
     def run_command(self, result: ToolResult, started: float, argv: list[str]) -> ToolResult:

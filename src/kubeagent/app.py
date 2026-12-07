@@ -141,7 +141,7 @@ def build_runtime(settings: Settings):
         users = conn.execute("SELECT count(*) AS n FROM users").fetchone()["n"]
     if users == 0:
         raise SystemExit("no demo users: run `make init-users`")
-    service = KubeAgentService(ctl, SessionStore(db))
+    service = KubeAgentService(ctl, SessionStore(db), workspace=mgr)
     return ctl, mgr, service
 
 
