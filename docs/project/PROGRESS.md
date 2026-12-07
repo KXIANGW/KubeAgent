@@ -11,7 +11,7 @@
 - 叢集：Docker 28.5.1、kind v0.33.0（`kindest/node:v1.37.0`）、gVisor `release-20261130.0`（以 extraMounts 掛到兩個 worker）。
 - LLM：`config/kubeagent.yaml` 的 `llm.use` 選擇模型，key 放在 `.env`；anthropic adapter 尚未實測。
 - Blocker：無。
-- 下一步：`make demo-reset` 後照 [docs/guide/demo.md](../guide/demo.md) 完整排練；排練通過後再評估 app 部署進 cluster。有時間再做 50 MiB、重複實驗、OOM 測試。
+- 下一步：12/07 已完整排練一次（5 個 Demo + node pause 全部通過）；Demo 前照 [docs/guide/demo.md](../guide/demo.md) 由使用者在 UI 上再排練一次。app 部署進 cluster 延到 Demo 之後。有時間再做 50 MiB、重複實驗、OOM 測試。
 - 最新 commit：`git log -1`。
 
 ## Milestone tracker
@@ -261,6 +261,20 @@ Valid status: NOT STARTED / IN PROGRESS / BLOCKED / VERIFIED / DEFERRED. VERIFIE
 - `make demo-reset`（`kubeagent.app reset-demo --yes`）：刪除 sandbox Pod、清空應用資料庫的 schema、清空 workspace bucket，再重新建立 demo 帳號。`make serve` 執行中時拒絕執行；沒有 `--yes` 時拒絕執行。以臨時 database 與 bucket 驗證：tasks 0、users 3、objects 0、密碼已更換。
 - 文件：README 加上目錄角色對照表（前端、後端、agent、控制層）；demo.md 補上準備、結束與四種清理方式；configuration.md、security.md 更新。
 - 測試：`make lint` 通過；`make test` 193 passed；`make test-integration` 21 passed。
+
+### 2026-12-07 — Demo 排練與 make 清理指令 — Claude Code
+
+- 開始時 `kubeagent` cluster 已不存在（約 12:44 被刪除，`.local/storage` 保留），以新的 `make cluster` 重建（54 秒，資料保留），之後 `make preflight` 3 Ready、`make demo-reset`（刪除 16 個 workspace archive，產生新密碼）。
+- 排練（`make serve` + 與 UI 相同的 HTTP API，照 demo.md 依序執行）：
+  - Demo 1 live Gemini（`gemini-3.5-flash-lite`）：46 秒、7 次 LLM 呼叫；run_tests 失敗 → read ×2 → write_file calc.py → run_tests SUCCESS；回覆與紀錄一致（`files_written: ["calc.py"]`）。
+  - Demo 2：user1 直接用原 Pod，user2 拿到第 2 個 slot，user3 QUEUED position 1；61.7 秒後 user1 閒置回收，user3 開始。
+  - Demo 3：user1 SUSPENDED 後再送任務，Pod e1 → e2、epoch 1 → 2，run_tests SUCCESS（Demo 1 的修改仍在）。
+  - Demo 4：`rm -rf /` POLICY_DENIED、executed=false；寫 `/usr/lib` exit 1；`rm -rf scratch` 成功。環境變數只有 `KUBERNETES_*`（kubelet 必定注入的位址，Pod 無 token、egress 全拒）與 python image 的 `GPG_KEY`（公開指紋），已寫入 demo.md。
+  - Demo 5：write_file 後 `kubectl delete pod`，0.2 秒內 SANDBOX_LOST_DETECTED、ACTOR_FENCED，舊 runner STALE_RESULT_REJECTED；新 Pod 從 step 4 繼續，write_file 不重跑，任務 SUCCEEDED。
+  - Node pause：worker2 pause 後 SANDBOX_SUSPECT 約 17 秒、NODE_FAILURE_CONFIRMED 約 31 秒，新 Pod 在 worker，從 step 4 繼續並 SUCCEEDED；unpause 後 2 秒 SLOT_RELEASED、3 秒 NODE_RECOVERED，兩個 slot 都回到 FREE。
+- 發現：NODE_FAILURE_CONFIRMED、SLOT_QUARANTINED、SLOT_RELEASED、NODE_RECOVERED 沒有 actor_id，使用者的 UI 看不到，server log 也沒有。修正：controller 在寫入這些事件後也記錄 log，顯示在 `make serve` 終端機。
+- Makefile：新增 `cluster`（cluster-up、sandbox-image、storage、netpol、init-users，皆可重複執行）、`pods`（觀察 Pod）、`clean-all`（刪除 cluster、`.local/storage` 與已失效的 demo 密碼檔）。清理統一為 `demo-reset` / `cluster-down` / `clean-all` 三項；README、setup.md、demo.md 同步更新。
+- 測試：`make lint` 通過；`make test` 193 passed；`tests/integration/test_p5b_node_pause.py` 1 passed，log 中出現上述四個事件。`make clean-all` 只做了 `make -n` 與 `bash -n` 檢查，沒有實際執行。
 
 ## Session log template (append actual entries)
 

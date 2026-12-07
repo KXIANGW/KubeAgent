@@ -3,8 +3,8 @@
 # Environment installation is documented in docs/guide/setup.md, not scripted here.
 PY ?= scripts/py
 
-.PHONY: requirements preflight test test-integration test-all lint cluster-up \
-	sandbox-image storage netpol cluster-down init-users demo-reset serve
+.PHONY: requirements preflight test test-integration test-all lint cluster cluster-up \
+	sandbox-image storage netpol init-users serve pods demo-reset cluster-down clean-all
 
 # Regenerate requirements.txt (pip/conda install) from uv.lock.
 requirements:
@@ -29,6 +29,10 @@ test-all:
 lint:
 	$(PY) -m ruff check src tests experiments
 
+# Cluster, sandbox image, storage, NetworkPolicy and demo accounts in one step.
+# Every step is idempotent, so this is also the rebuild after cluster-down or clean-all.
+cluster: cluster-up sandbox-image storage netpol init-users
+
 cluster-up:
 	scripts/setup_cluster.sh
 
@@ -42,19 +46,32 @@ storage:
 netpol:
 	scripts/apply_network_policy.sh
 
-# Keeps host-backed DB/S3 data; scripts/cleanup_cluster.sh --purge-storage erases it.
-cluster-down:
-	scripts/cleanup_cluster.sh
-
 # Demo accounts; random passwords go to .local/secrets/demo-users.txt (mode 600).
+# Existing accounts are kept.
 init-users:
 	$(PY) -m kubeagent.app init-users
 
-# Erase all Actors, tasks, conversations and workspaces; issue new demo passwords.
-# Keeps the cluster and storage deployment. Stop `make serve` first.
+# Trusted API + UI on http://127.0.0.1:8000/ui (Ctrl+C stops it at once).
+serve:
+	GRADIO_ANALYTICS_ENABLED=False $(PY) -m kubeagent.app serve
+
+# Sandbox Pods with their Actor and epoch, refreshed every second.
+pods:
+	watch -n1 kubectl --context kind-kubeagent -n kubeagent-sandbox get pods -o wide \
+		-L kubeagent.io/actor,kubeagent.io/epoch
+
+# --- Cleanup, smallest first. Stop `make serve` before any of them. ---
+
+# Erase tasks, conversations, workspaces and sandbox Pods; issue new demo passwords.
+# Keeps the cluster and storage deployment.
 demo-reset:
 	$(PY) -m kubeagent.app reset-demo --yes
 
-# Trusted API + UI on http://127.0.0.1:8000/ui
-serve:
-	GRADIO_ANALYTICS_ENABLED=False $(PY) -m kubeagent.app serve
+# Delete the kind cluster; PostgreSQL/RustFS data in .local/storage is kept.
+cluster-down:
+	scripts/cleanup_cluster.sh
+
+# Delete the kind cluster, the data in .local/storage and the demo passwords.
+# Keeps .env and .local/gvisor.
+clean-all:
+	scripts/cleanup_cluster.sh --purge-storage

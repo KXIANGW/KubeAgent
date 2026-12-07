@@ -12,4 +12,6 @@ fi
 if [[ "${1:-}" == "--purge-storage" ]]; then
   echo "purging ${STORAGE_DIR}"
   rm -rf "${STORAGE_DIR}"
+  # The accounts lived in that database; their passwords are no longer valid.
+  rm -f "${REPO_ROOT}/.local/secrets/demo-users.txt"
 fi

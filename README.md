@@ -73,8 +73,8 @@ docs/           設計、操作指南、進度
 make preflight                          # 檢查環境（不會修改任何東西）
 # 安裝 Python 依賴：uv、venv、conda 擇一，見 setup.md
 cp .env.example .env && chmod 600 .env  # 填入 KUBEAGENT_GOOGLE_API_KEY
-make cluster-up sandbox-image storage netpol
-make init-users                         # 建立 demo 帳號，密碼寫入 .local/secrets/demo-users.txt
+make cluster                            # cluster、sandbox image、storage、NetworkPolicy、demo 帳號
+cat .local/secrets/demo-users.txt       # demo 帳號密碼
 make serve                              # http://127.0.0.1:8000/ui
 ```
 
@@ -83,17 +83,20 @@ make serve                              # http://127.0.0.1:8000/ui
 | 指令 | 用途 |
 |---|---|
 | `make preflight` | 檢查工具、Docker 權限、資源、叢集是否存在 |
-| `make cluster-up` | 下載 gVisor bundle，建立 kind cluster（1 control-plane + 2 worker） |
-| `make sandbox-image` | 建置 sandbox image 並載入 kind |
-| `make storage` | 部署 PostgreSQL 與 RustFS；`.env` 中沒有密碼時自動產生 |
-| `make netpol` | 套用 NetworkPolicy |
-| `make init-users` | 建立 demo 帳號；重設密碼用 `scripts/py -m kubeagent.app init-users --reset` |
+| `make cluster` | 依序執行 `cluster-up`、`sandbox-image`、`storage`、`netpol`、`init-users`；已存在的部分會跳過，也用來重建 |
 | `make serve` | 啟動 API 與 UI；Ctrl+C 立即結束 |
-| `make demo-reset` | 清空所有 Actor、任務、對話與 workspace，重新產生 demo 帳號（需先停止 serve） |
+| `make pods` | 每秒更新 sandbox Pod 與其 Actor、epoch |
 | `make test` | unit、runtime、API 測試（runtime 與 API 需要 PostgreSQL） |
 | `make test-integration` | 對 kind cluster 的整合測試 |
 | `make lint` | ruff |
-| `make cluster-down` | 刪除 kind cluster，保留資料庫與 S3 資料 |
+
+清理（由小到大，都要先停止 `make serve`）：
+
+| 指令 | 清掉 | 保留 |
+|---|---|---|
+| `make demo-reset` | 任務、對話、workspace、sandbox Pod；重新產生 demo 密碼 | cluster、storage |
+| `make cluster-down` | kind cluster | `.local/storage` 中的資料庫與 S3 資料 |
+| `make clean-all` | kind cluster、`.local/storage`、demo 密碼檔 | `.env`、`.local/gvisor` |
 
 Python 指令都透過 `scripts/py` 執行：依序使用 `$PYTHON`、已啟用且裝了 kubeagent 的 venv/conda、`uv run`，最後才是 `python3`。
 

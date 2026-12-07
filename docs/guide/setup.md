@@ -86,11 +86,18 @@ cp .env.example .env && chmod 600 .env
 ## 4. 建立叢集
 
 ```bash
-make cluster-up       # 下載並驗證 gVisor bundle，建立 1 control-plane + 2 worker
-make sandbox-image    # 建置 kubeagent-sandbox:0.1.0 並載入 kind
-make storage          # PostgreSQL、RustFS（資料存在 .local/storage/）
-make netpol           # sandbox 預設拒絕所有網路；storage 只接受可信來源
+make cluster
 ```
+
+`make cluster` 依序執行以下步驟，已存在的部分會跳過。某一步失敗時，可以單獨重跑那一步：
+
+| 步驟 | 內容 |
+|---|---|
+| `make cluster-up` | 下載並驗證 gVisor bundle，建立 1 control-plane + 2 worker |
+| `make sandbox-image` | 建置 kubeagent-sandbox:0.1.0 並載入 kind |
+| `make storage` | PostgreSQL、RustFS（資料存在 `.local/storage/`） |
+| `make netpol` | sandbox 預設拒絕所有網路；storage 只接受可信來源 |
+| `make init-users` | 依 `actor.count` 建立 user1..userN，密碼寫入 `.local/secrets/demo-users.txt`；已有帳號時不變 |
 
 驗證：
 
@@ -104,8 +111,8 @@ make test-integration
 ## 5. 啟動
 
 ```bash
-make init-users     # 依 actor.count 建立 user1..userN，密碼寫入 .local/secrets/demo-users.txt
-make serve          # http://127.0.0.1:8000/ui
+cat .local/secrets/demo-users.txt   # demo 帳號密碼
+make serve                          # http://127.0.0.1:8000/ui
 ```
 
 服務只監聽 `127.0.0.1:8000`。從其他電腦存取時用 SSH 或 VS Code 的 port forwarding，開啟 `http://127.0.0.1:<本機 port>/ui/`。
@@ -114,19 +121,23 @@ Demo 流程見 [demo.md](demo.md)。
 
 ## 清理
 
+先停止 `make serve`，再由小到大選一個：
+
 ```bash
-make demo-reset                              # 只清 demo 資料（任務、對話、workspace），重新產生密碼
-make cluster-down                            # 刪除 cluster，保留 .local/storage 中的資料
-scripts/cleanup_cluster.sh --purge-storage   # 連同 PostgreSQL 與 RustFS 資料一起刪除
+make demo-reset     # 只清 demo 資料（任務、對話、workspace、sandbox Pod），重新產生密碼
+make cluster-down   # 刪除 cluster，保留 .local/storage 中的資料
+make clean-all      # 連同 PostgreSQL、RustFS 資料與 demo 密碼檔一起刪除
 ```
+
+重建：`make cluster`。
 
 ## 疑難排解
 
 | 狀況 | 處理 |
 |---|---|
 | `/ui` 打開是空白 | 確認 `make serve` 仍在執行：`curl http://127.0.0.1:8000/health` |
-| port 15432 或 19000 被占用 | 修改 `config/kubeagent.yaml` 的 `postgres.port`、`s3.port`，然後執行 `make cluster-down cluster-up sandbox-image storage netpol` |
+| port 15432 或 19000 被占用 | 修改 `config/kubeagent.yaml` 的 `postgres.port`、`s3.port`，然後執行 `make cluster-down cluster` |
 | `scripts/py` 用錯 Python | 用 `PYTHON=` 指定，例如 `PYTHON=.venv/bin/python make test` |
 | `KUBEAGENT_GOOGLE_API_KEY is not set` | 確認 `.env` 位於 repo 根目錄，或把 `llm.use` 改成 `scripted` |
 | Gemini 回 429 或 503 | 429：額度用完（每日額度在太平洋時間午夜重置）；503：模型過載。可以稍後再試，或改用其他模型 |
-| sandbox Pod 殘留 | `kubectl --context kind-kubeagent -n kubeagent-sandbox delete pods -l app.kubernetes.io/managed-by=kubeagent` |
+| sandbox Pod 殘留 | 下次 `make serve` 啟動時會自動刪除；要立即清掉用 `make demo-reset` |

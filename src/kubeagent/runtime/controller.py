@@ -229,6 +229,7 @@ class RuntimeController:
             "UPDATE worker_slots SET state='QUARANTINED', actor_id=NULL, note=%s, "
             "updated_at=now() WHERE slot_id=%s", (note, slot_id))
         append_event(conn, "SLOT_QUARANTINED", payload={"slot_id": slot_id, "note": note})
+        log.warning("SLOT_QUARANTINED slot %s: %s", slot_id, note)
 
     def epoch_is_current(self, actor_id: str, epoch: int) -> bool:
         with self.db.tx() as conn:
@@ -493,6 +494,8 @@ class RuntimeController:
     def emit_system(self, event_type: str, payload: dict[str, Any]) -> None:
         with self.db.tx() as conn:
             append_event(conn, event_type, payload=payload)
+        # Node/slot events belong to no Actor, so no user's UI shows them: log for the operator.
+        log.info("%s %s", event_type, payload)
 
     def idle_tick(self) -> list[str]:
         """Idle Monitor: suspend Actors idle for ``idle_timeout_seconds`` (DB clock).
@@ -936,6 +939,7 @@ class RuntimeController:
                     except KubeUnavailable:
                         pass
             if gone:
+                released = False
                 with self.db.tx() as conn:
                     cur = conn.execute("SELECT state, pod_name FROM worker_slots WHERE "
                                        "slot_id=%s FOR UPDATE", (row["slot_id"],)).fetchone()
@@ -943,6 +947,9 @@ class RuntimeController:
                         self._free_slot(conn, row["slot_id"], "quarantine cleared")
                         append_event(conn, "SLOT_RELEASED", payload={
                             "slot_id": row["slot_id"], "pod": name, "after": "quarantine"})
+                        released = True
+                if released:
+                    log.info("SLOT_RELEASED slot %s: old pod %s is gone", row["slot_id"], name)
                 self._wake.set()
 
     # ------------------------------------------------------------------ startup
