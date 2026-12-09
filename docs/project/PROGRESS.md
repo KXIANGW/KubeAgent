@@ -332,6 +332,7 @@ See AGENTS.md and PROJECT_SPEC.md. No Redis, no third-party agent runtime, no Go
 - 變更：workflow 的 push／pull_request 加上 `paths` 白名單（src、tests、config、examples、docker、experiments 的 `.py`、依賴檔、`scripts/stage_app_image.sh`、CI 本身），`v*` tag 不受影響。新增 `.github/scripts/context_hash.sh`（build context 內容 hash）、`ghcr_digest.sh`（查 GHCR manifest digest，失敗時回空值）、`image_plan.sh`（`ctx-<hash>` 存在且與 `latest` 同 digest 才略過；release tag 一律建置）。sandbox 改用只含 Dockerfile 的 context。image 新增 tag `ctx-<hash>` 與 label `io.kubeagent.context-hash`。
 - 修正：檔案排序原本受 locale 影響，本機（en_US.UTF-8）與 runner（C）算出不同 hash；`context_hash.sh` 與 `build_app_image.sh` 改為 `LC_ALL=C sort`，修正後本機與 act 都是 app `a144bbdd9db8c266`、sandbox `1a63ce93eb230d48`。
 - 驗證：`ghcr_digest.sh` 對真實 GHCR 取得 `latest`／`main`／`sha-2672d86` 的相同 digest，不存在的 tag 或 package 回空值，錯誤 token 會改用匿名查詢；`image_plan.sh` 以 stub 測三種情況（相同→略過、`latest` 不同→建置、無 ctx→建置）；act（pull_request）三個 job 成功，241 passed，兩個 image 建置並通過 smoke test。
+- GitHub 實測：push `2ef25bd` 觸發 run 48377000985，三個 job 成功；GHCR 上首次建立 `ctx-a144bbdd9db8c266`（app）與 `ctx-1a63ce93eb230d48`（sandbox），與本機預測的 hash 相同，另有 `sha-2ef25bd`、`main`、`latest`。之後在本機對真實 GHCR 執行 `image_plan.sh`，兩個 image 皆為 `build=false`（`latest` 即該 ctx）；修改 context 中一個檔案後 app 變為 `build=true`。本筆紀錄的 commit 只改文件，用來驗證路徑過濾不觸發 CI。
 
 ### 2026-12-09 — 完整性檢查與公開前整理 — Claude Code + Codex（branch `feat/target-architecture`）
 
