@@ -45,7 +45,7 @@ class TaskContext:
         self.ensure_current()
         limit = max_stdout or self.settings.tool_output_limit_bytes
         return kubectl_exec(
-            context=self.settings.kube_context,
+            context=self.settings.kubectl_context(),
             namespace=self.settings.sandbox_namespace,
             pod=self.pod_name,
             command=command,

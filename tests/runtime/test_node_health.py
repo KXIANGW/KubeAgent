@@ -131,3 +131,26 @@ def test_slow_probe_with_fresh_lease_is_only_suspect(make):
     ticks(ctl, 1)
     assert events(ctl, "SANDBOX_SUSPECT_CLEARED")
     assert actor(ctl)["status"] == "RUNNING"  # never fenced on suspicion alone
+
+
+def test_stale_lease_ends_the_wait_when_the_brain_saw_the_loss_first(make):
+    """The brain's tool call fails before the probes do: the Actor is fenced and waits for
+    an old-Pod deletion that a paused node cannot complete. The stale Node Lease confirms
+    the node failure, so recovery proceeds now (slot quarantined) instead of at timeout."""
+    ctl = make(slots=2)
+    running(ctl)
+    old = actor(ctl)
+    ctl.kube.pause_node(old["node_name"])
+    ctl.submit_lost("actor-user1", old["lease_epoch"], "sandbox lost during task",
+                    gone=False, confirm_timeout=60.0)
+    wait_for(lambda: actor(ctl)["status"] == "RECOVERING")
+    ticks(ctl, 1)  # the Actor is no longer probed; its fenced slot's node is checked
+    confirmed = events(ctl, "NODE_FAILURE_CONFIRMED")[0]["payload"]
+    assert confirmed["node"] == old["node_name"]
+    assert confirmed["evidence"].startswith("fenced Pod not confirmed stopped")
+    wait_for(lambda: actor(ctl)["pod_uid"] not in (None, old["pod_uid"]), timeout=10)
+    assert actor(ctl)["node_name"] != old["node_name"]
+    held = [s for s in ctl.snapshot()["slots"] if s["state"] == "QUARANTINED"]
+    assert len(held) == 1 and held[0]["pod_name"] == old["pod_name"]
+    for gate in ctl.runner.gates.values():
+        gate.set()

@@ -180,22 +180,38 @@ def _wait_for_signal(log: logging.Logger, on_stop) -> None:
 
 def run_coordinator(settings: Settings) -> None:
     """Scheduler, Sandbox Pool, idle monitor, Pod/Node failure handling. No S3, no LLM."""
+    import threading
+
     from kubeagent.db.database import Database
+    from kubeagent.runtime.brain_scaler import BrainScaler
     from kubeagent.runtime.controller import RuntimeController
     from kubeagent.runtime.pods import RealKube
 
     log = logging.getLogger("kubeagent.coordinator")
     db = Database(settings.database_url.get_secret_value(), max_size=20)
-    ctl = RuntimeController(settings, db, RealKube(settings), None, embedded_brain=False)
+    kube = RealKube(settings, in_cluster=settings.kube_in_cluster)
+    ctl = RuntimeController(settings, db, kube, None, embedded_brain=False)
     ctl.bootstrap()
     ctl.start()
+    stop_scaling = threading.Event()
+    if settings.kube_in_cluster:  # host mode runs one brain process; nothing to scale
+        scaler = BrainScaler(settings, db, kube, ctl.emit_system)
+        threading.Thread(target=scaler.run, args=(stop_scaling,), name="brain-scaler",
+                         daemon=True).start()
     log.info("coordinator running (sandbox namespace %s)", settings.sandbox_namespace)
-    _wait_for_signal(log, lambda: ctl.stop(wait=False))
+
+    def stop() -> None:
+        stop_scaling.set()
+        ctl.stop(wait=False)
+
+    _wait_for_signal(log, stop)
 
 
 def run_brain(settings: Settings, grace_seconds: float = 100.0) -> None:
     """Claim and execute brain jobs. No Kubernetes client (tools use trusted exec)."""
+    import socket
     import threading
+    import uuid
 
     from kubeagent.agent.models import model_factory
     from kubeagent.agent.runner import AgentRunner
@@ -211,7 +227,9 @@ def run_brain(settings: Settings, grace_seconds: float = 100.0) -> None:
     mgr = CheckpointManager(settings, db, store, seed_dir=REPO / settings.seed_project)
     runner = AgentRunner(model_factory(settings), recovery=mgr,
                          secrets=settings.secret_values())
-    worker = BrainWorker(settings, db, runner, mgr)
+    # Host name first, so an operator can tell which brain Pod holds a job.
+    worker = BrainWorker(settings, db, runner, mgr,
+                         worker_id=f"{socket.gethostname()}-{uuid.uuid4().hex[:8]}")
     worker.start(threading.Event())
     log.info("brain %s running (%d concurrent jobs)", worker.worker_id, worker.concurrency)
 

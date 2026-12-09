@@ -47,7 +47,7 @@ class ExecResult:
 
 def build_exec_argv(
     *,
-    context: str,
+    context: str | None,
     namespace: str,
     pod: str,
     container: str,
@@ -56,7 +56,8 @@ def build_exec_argv(
 ) -> list[str]:
     if not command or not all(isinstance(part, str) and part for part in command):
         raise ValueError("command must be a non-empty list of non-empty strings")
-    argv = ["kubectl", "--context", context, "-n", namespace, "exec"]
+    # No context in-cluster: kubectl then uses the Pod's ServiceAccount.
+    argv = ["kubectl", *(("--context", context) if context else ()), "-n", namespace, "exec"]
     if stdin:
         argv.append("-i")
     argv += [pod, "-c", container, "--", *command]
@@ -112,7 +113,7 @@ def _feed_stdin(proc: subprocess.Popen[bytes], data: bytes | BinaryIO) -> None:
 
 def kubectl_exec(
     *,
-    context: str,
+    context: str | None,
     namespace: str,
     pod: str,
     command: Sequence[str],

@@ -995,14 +995,16 @@ class RuntimeController:
                 self._set_status(conn, actor, A.FAILED, "allocation attempts exhausted")
 
     def _delete_and_confirm(self, name: str, uid: str | None,
-                            timeout: float | None = None) -> bool:
+                            timeout: float | None = None, node: str | None = None) -> bool:
         try:
             self.kube.delete_pod(name, uid)
         except KubeUnavailable:
             return False
-        # A same-name replacement still consumes physical capacity.
+        # A same-name replacement still consumes physical capacity. If the Pod's Node is
+        # confirmed failed meanwhile, stop waiting: unconfirmed, so the slot is quarantined.
         return wait_pod_gone(self.kube, name, None,
-                             self.delete_confirm_timeout if timeout is None else timeout)
+                             self.delete_confirm_timeout if timeout is None else timeout,
+                             give_up=(lambda: node in self.excluded_nodes) if node else None)
 
     def exclude_node(self, node: str) -> None:
         self.excluded_nodes.add(node)
@@ -1245,6 +1247,7 @@ class RuntimeController:
             if actor["lease_epoch"] != epoch or actor["status"] not in HOLDS_WORKER:
                 return
             pod_name, pod_uid = actor["pod_name"], actor["pod_uid"]
+            node_name = actor["node_name"]
             assignment_id = actor["assignment_id"]
             if actor["status"] == A.RESTORING:
                 conn.execute("UPDATE allocation_queue SET status='CANCELLED', "
@@ -1264,7 +1267,7 @@ class RuntimeController:
                              (f"fenced: {reason}"[:200], slot["slot_id"]))
         confirmed = pod_confirmed_gone or (
             pod_name is not None and self._delete_and_confirm(pod_name, pod_uid,
-                                                              confirm_timeout))
+                                                              confirm_timeout, node_name))
         requeue = False
         with self.db.tx() as conn:
             actor = self._lock_actor(conn, actor_id)

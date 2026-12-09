@@ -104,6 +104,21 @@ class NodeHealthMonitor:
             if api_ok and age is not None and age > stale and node not in self.failed_nodes:
                 self.confirm_node_failure(node, age)
 
+        # A fenced Pod whose stop is still unconfirmed (the brain saw the sandbox fail
+        # before the probes did): its Node's stale Lease confirms the Node failure, so the
+        # recovery stops waiting for a deletion that cannot complete.
+        if api_ok:
+            with self.ctl.db.tx() as conn:
+                releasing = conn.execute(
+                    "SELECT DISTINCT node_name FROM worker_slots WHERE state='RELEASING' "
+                    "AND node_name IS NOT NULL").fetchall()
+            for row in releasing:
+                node, age = row["node_name"], lease_age.get(row["node_name"])
+                if age is not None and age > stale and node not in self.failed_nodes:
+                    self.confirm_node_failure(node, age, evidence=(
+                        "fenced Pod not confirmed stopped and Node Lease stale; "
+                        "API reachable"))
+
         if api_ok:  # re-admit nodes whose kubelet renews its Lease again
             for node in list(self.failed_nodes):
                 if lease_age.get(node, stale + 1) < stale:
@@ -113,7 +128,8 @@ class NodeHealthMonitor:
                                                             "lease_age_s": lease_age[node]})
         return {"probed": len(actors), "api_ok": api_ok, "suspects": len(self.suspects)}
 
-    def confirm_node_failure(self, node: str, lease_age: float) -> None:
+    def confirm_node_failure(self, node: str, lease_age: float, evidence: str = (
+            "probe failures >= threshold and Node Lease stale; API reachable")) -> None:
         self.failed_nodes.add(node)
         self.ctl.exclude_node(node)
         with self.ctl.db.tx() as conn:
@@ -124,7 +140,7 @@ class NodeHealthMonitor:
         self.ctl.emit_system("NODE_FAILURE_CONFIRMED", {
             "node": node, "node_lease_age_s": round(lease_age, 1),
             "actors": [v["actor_id"] for v in victims],
-            "evidence": "probe failures >= threshold and Node Lease stale; API reachable"})
+            "evidence": evidence})
         for v in victims:
             self.ctl.submit_lost(v["actor_id"], v["lease_epoch"],
                                  f"node {node} failure confirmed (lease {lease_age:.0f}s stale)",

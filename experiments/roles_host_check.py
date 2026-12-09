@@ -1,19 +1,24 @@
-"""Host-mode check of the split roles (T2) on the real kind cluster.
+"""Check of the split roles on the real kind cluster: host mode (T2) or in-cluster (T3).
 
-Starts the coordinator, the brain and the API as three separate processes, isolated from a
-running demo (own sandbox namespace, database and bucket, port 8001), then drives the demo
-scenarios through the REST API and checks the recorded events:
+Host mode starts the coordinator, the brain and the API as three separate processes;
+``--cluster`` uses the Deployments in kubeagent-system (scripts/deploy_app.sh with the same
+namespace, database and bucket) and a port-forward. Both are isolated from a running demo
+(own sandbox namespace, database and bucket, port 8001). It drives the demo scenarios
+through the REST API and checks the recorded events:
 
   1 bug fix (scripted trace)        5 sandbox Pod deleted mid-task
   2 3 Actors / 2 slots              6 brain process killed mid-task
   3 suspend / resume                7 file panel write
   4 policy and isolation probes     8 worker node pause (--node-pause)
   live: a real LLM bug fix (--live)
+  cluster: brain replicas 1 -> 2 -> 1 (--cluster)
 
 The namespace must exist (PSS restricted + default-deny NetworkPolicy, like
 kubeagent-sandbox). The database is recreated on every run.
 
-    uv run python -m experiments.roles_host_check [--node-pause] [--live]
+    uv run python -m experiments.roles_host_check [--cluster] [--node-pause] [--live]
+
+``--cluster`` scales the three Deployments to 0 when it ends (no standby Pod left running).
 """
 
 from __future__ import annotations
@@ -52,7 +57,13 @@ def check(name: str, ok: bool, detail: str = "") -> None:
     print(f"[{'PASS' if ok else 'FAIL'}] {name} {detail}", flush=True)
 
 
+SYSTEM = ["kubectl", "--context", "kind-kubeagent", "-n", "kubeagent-system"]
+DEPLOYS = ("kubeagent-coordinator", "kubeagent-brain", "kubeagent-api")
+
+
 class Roles:
+    """Host mode: one process per role."""
+
     def __init__(self) -> None:
         LOGS.mkdir(parents=True, exist_ok=True)
         self.procs: dict[str, subprocess.Popen[bytes]] = {}
@@ -69,12 +80,79 @@ class Roles:
             os.killpg(proc.pid, sig)
         proc.wait(timeout=150)
 
+    def up(self, admin_url: str) -> None:
+        self.start("coordinator")
+        wait(lambda: system_events(admin_url, "CONTROLLER_STARTED"), 60, what="coordinator")
+        self.start("brain", tag="brain-1")
+        self.start("api", "--port", str(PORT))
+
+    def kill_brain(self, _holder: str) -> None:
+        self.signal("brain-1", signal.SIGKILL)
+
+    def after_brain_kill(self) -> None:
+        self.start("brain", tag="brain-2")
+
     def stop_all(self) -> None:
         for tag in list(self.procs):
             try:
                 self.signal(tag, signal.SIGTERM)
             except Exception:  # noqa: BLE001 - best effort shutdown
                 os.killpg(self.procs[tag].pid, signal.SIGKILL)
+
+
+class ClusterRoles:
+    """In-cluster mode: the Deployments of scripts/deploy_app.sh."""
+
+    def __init__(self) -> None:
+        LOGS.mkdir(parents=True, exist_ok=True)
+        self.forward: subprocess.Popen[bytes] | None = None
+
+    @staticmethod
+    def scale(deploy: str, replicas: int) -> None:
+        subprocess.run([*SYSTEM, "scale", f"deploy/{deploy}", f"--replicas={replicas}"],
+                       check=True, capture_output=True)
+
+    def down(self) -> None:
+        for deploy in DEPLOYS:
+            self.scale(deploy, 0)
+        subprocess.run([*SYSTEM, "wait", "--for=delete", "pods", "-l",
+                        "app in (kubeagent-coordinator,kubeagent-brain,kubeagent-api)",
+                        "--timeout=180s"], check=False, capture_output=True)
+
+    def up(self, admin_url: str) -> None:
+        self.scale("kubeagent-coordinator", 1)
+        wait(lambda: system_events(admin_url, "CONTROLLER_STARTED"), 120, what="coordinator")
+        self.scale("kubeagent-brain", 1)
+        self.scale("kubeagent-api", 1)
+        for deploy in DEPLOYS:
+            subprocess.run([*SYSTEM, "rollout", "status", f"deploy/{deploy}",
+                            "--timeout=180s"], check=True, capture_output=True)
+        self.forward = subprocess.Popen(
+            [*SYSTEM, "port-forward", "svc/kubeagent-api", f"{PORT}:8000"],
+            stdout=(LOGS / "port-forward.log").open("ab"), stderr=subprocess.STDOUT)
+
+    @staticmethod
+    def replicas() -> int:
+        out = subprocess.run([*SYSTEM, "get", "deploy/kubeagent-brain", "-o",
+                              "jsonpath={.spec.replicas}"], capture_output=True, text=True)
+        return int(out.stdout or 0)
+
+    def kill_brain(self, holder: str) -> None:
+        # Grace 1 s: SIGTERM, then SIGKILL long before the job can finish (a crash).
+        subprocess.run([*SYSTEM, "delete", "pod", holder, "--grace-period=1",
+                        "--wait=false"], check=True, capture_output=True)
+
+    def after_brain_kill(self) -> None:
+        """The Deployment replaces the Pod; nothing to start."""
+
+    def stop_all(self) -> None:
+        for deploy in DEPLOYS:
+            with (LOGS / f"{deploy}.log").open("w") as out:
+                subprocess.run([*SYSTEM, "logs", "-l", f"app={deploy}", "--prefix",
+                                "--tail=-1"], stdout=out, stderr=subprocess.STDOUT)
+        if self.forward:
+            self.forward.terminate()
+        self.down()
 
 
 def wait(pred, timeout: float = 120, interval: float = 0.5, what: str = "") -> Any:
@@ -137,8 +215,18 @@ def pods() -> list[dict[str, str]]:
 def system_events(admin_url: str, kind: str) -> list[dict[str, Any]]:
     url = admin_url.rpartition("/")[0] + "/" + DB
     with psycopg.connect(url) as conn:
-        return conn.execute("SELECT event_type, payload FROM events WHERE event_type=%s",
+        return conn.execute("SELECT event_type, payload FROM events WHERE event_type=%s "
+                            "ORDER BY event_id",
                             (kind,)).fetchall()
+
+
+def job_holder(admin_url: str, task_id: str) -> str:
+    """Host name of the brain running ``task_id`` (worker ids start with it)."""
+    url = admin_url.rpartition("/")[0] + "/" + DB
+    with psycopg.connect(url) as conn:
+        row = conn.execute("SELECT claimed_by FROM brain_jobs WHERE task_id=%s AND "
+                           "status='CLAIMED' AND kind='run_task'", (task_id,)).fetchone()
+    return row[0].rpartition("-")[0] if row else ""
 
 
 def wait_tool(user: User, task_id: str, tool: str, timeout: float = 120) -> None:
@@ -163,16 +251,16 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--node-pause", action="store_true")
     parser.add_argument("--live", action="store_true")
+    parser.add_argument("--cluster", action="store_true")
     args = parser.parse_args()
     admin_url = project_settings().database_url.get_secret_value()
+    roles: Roles | ClusterRoles = ClusterRoles() if args.cluster else Roles()
+    if args.cluster:
+        roles.down()  # release the database before it is recreated
     creds = prepare(admin_url)
-    roles = Roles()
     paused: str | None = None
     try:
-        roles.start("coordinator")
-        wait(lambda: system_events(admin_url, "CONTROLLER_STARTED"), 60, what="coordinator")
-        roles.start("brain", tag="brain-1")
-        roles.start("api", "--port", str(PORT))
+        roles.up(admin_url)
         wait(lambda: httpx.get(f"{BASE}/health").status_code == 200, 90, what="api")
         u1, u2, u3 = (User(n, creds[n]) for n in ("user1", "user2", "user3"))
         wait(lambda: any(p["pool"] == "standby" for p in pods()), 60, what="standby pod")
@@ -197,6 +285,7 @@ def main() -> int:
         end = time.monotonic() + 180
         while time.monotonic() < end:
             peak = max(peak, len(pods()))
+
             if all(u.task(ids[u.name]["task_id"])["status"] in ("SUCCEEDED", "FAILED")
                    for u in (u1, u2, u3)):
                 break
@@ -205,6 +294,7 @@ def main() -> int:
         check("demo2: all three tasks SUCCEEDED", set(statuses.values()) == {"SUCCEEDED"},
               str(statuses))
         check("demo2: never more than 2 sandbox Pods", peak <= 2, f"peak={peak}")
+
         early = [u.name for u in (u1, u2, u3) if "IDLE_RECLAIM_EARLY" in u.types()]
         check("demo2: an idle Actor was reclaimed early for the waiting one", bool(early),
               str(early))
@@ -248,16 +338,17 @@ def main() -> int:
         t = u2.submit("[trace:slow-bugfix] brain crash")["task_id"]
         wait_tool(u2, t, "write_file")
         old_pod = u2.me()["pod_name"]
+        holder = job_holder(admin_url, t)
         killed = time.monotonic()
-        roles.signal("brain-1", signal.SIGKILL)
+        roles.kill_brain(holder)
         wait(lambda: "BRAIN_LEASE_EXPIRED" in u2.types(t) + u2.types(), 90,
              what="brain lease expired")
         expired_after = time.monotonic() - killed
-        roles.start("brain", tag="brain-2")
+        roles.after_brain_kill()
         r = u2.done(t)
         fenced = [e["payload"] for e in u2.events() if e["type"] == "ACTOR_FENCED"]
         check("brain-kill: lease expired after the brain died", True,
-              f"{expired_after:.1f}s after SIGKILL")
+              f"{expired_after:.1f}s after the kill ({holder or 'host process'})")
         check("brain-kill: fenced with reason 'brain lease expired'",
               any(f["reason"] == "brain lease expired" for f in fenced))
         check("brain-kill: task SUCCEEDED on a new Pod via the new brain",
@@ -301,6 +392,25 @@ def main() -> int:
             check("live: LLM bug fix", r["status"] == "SUCCEEDED"
                   and u3.tools(t)[-1] == ("run_tests", "SUCCESS"), f"{model[:1]} "
                   f"{r.get('error') or ''}")
+        if args.cluster:  # two long tasks at once: one job per brain replica
+            wait(lambda: all(u.me()["status"] == "SUSPENDED" for u in (u1, u2, u3)), 180,
+                 what="all actors suspended")
+            busy = [u.submit("[trace:slow-bugfix] scale out")["task_id"] for u in (u1, u3)]
+            wait(lambda: roles.replicas() == 2, 60, what="brain scale-out")
+            started = time.monotonic()
+            wait(lambda: len(subprocess.run(
+                [*SYSTEM, "get", "pods", "-l", "app=kubeagent-brain", "--field-selector",
+                 "status.phase=Running", "-o", "name"], capture_output=True,
+                text=True).stdout.split()) == 2, 120, what="second brain running")
+            check("cluster: brain scaled out to 2 under load", True,
+                  f"second brain Running {time.monotonic() - started:.1f}s after scale")
+            results = [u.done(task) for u, task in zip((u1, u3), busy, strict=True)]
+            check("cluster: both long tasks SUCCEEDED",
+                  all(r["status"] == "SUCCEEDED" for r in results))
+            wait(lambda: roles.replicas() == 1, 180, what="brain scale-in")
+            scaled = [p["to"] for _, p in system_events(admin_url, "BRAIN_SCALED")]
+            check("cluster: brain replicas 1 -> 2 -> 1", 2 in scaled and scaled[-1] == 1,
+                  str(scaled))
     except Exception as exc:  # noqa: BLE001 - report and clean up
         check("harness", False, f"{type(exc).__name__}: {exc}")
     finally:

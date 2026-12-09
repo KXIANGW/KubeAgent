@@ -8,6 +8,7 @@ from __future__ import annotations
 import threading
 import time
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from typing import Any, Protocol
 
@@ -201,8 +202,9 @@ def wait_pod_ready(kube: KubeClient, name: str, timeout: float, poll: float = 0.
 
 
 def wait_pod_gone(kube: KubeClient, name: str, uid: str | None, timeout: float,
-                  poll: float = 0.25) -> bool:
-    """True once the Pod with ``uid`` is confirmed absent. False on timeout / unknown."""
+                  poll: float = 0.25, give_up: Callable[[], bool] | None = None) -> bool:
+    """True once the Pod with ``uid`` is confirmed absent. False on timeout / unknown,
+    or as soon as ``give_up()`` is true (e.g. its Node was confirmed failed)."""
     deadline = time.monotonic() + timeout
     while True:
         try:
@@ -211,7 +213,7 @@ def wait_pod_gone(kube: KubeClient, name: str, uid: str | None, timeout: float,
             pod = PodRef(name, uid or "?", None, "Unknown", False)
         if pod is None or (uid is not None and pod.uid != uid):
             return True
-        if time.monotonic() >= deadline:
+        if time.monotonic() >= deadline or (give_up is not None and give_up()):
             return False
         time.sleep(poll)
 
@@ -253,8 +255,9 @@ class RealKube:
         else:
             api_client = config.new_client_from_config(context=settings.kube_context)
         self.api = client.CoreV1Api(api_client)
-        self.context = settings.kube_context
+        self.context = None if in_cluster else settings.kube_context
         self.namespace = settings.sandbox_namespace
+        self.system_namespace = settings.system_namespace
         self.timeout = request_timeout
         self._client = client
 
@@ -343,6 +346,27 @@ class RealKube:
         now = datetime.now(UTC)
         return {lease.metadata.name: (now - lease.spec.renew_time).total_seconds()
                 for lease in leases.items if lease.spec and lease.spec.renew_time}
+
+    BRAIN_DEPLOYMENT = "kubeagent-brain"
+
+    def brain_replicas(self) -> int:
+        """Desired replicas of the brain Deployment (cluster mode, system namespace)."""
+        apps = self._client.AppsV1Api(self.api.api_client)
+        try:
+            scale = apps.read_namespaced_deployment_scale(
+                self.BRAIN_DEPLOYMENT, self.system_namespace, _request_timeout=self.timeout)
+        except Exception as exc:
+            raise KubeUnavailable(str(exc)) from exc
+        return int(scale.spec.replicas or 0)
+
+    def scale_brain(self, replicas: int) -> None:
+        apps = self._client.AppsV1Api(self.api.api_client)
+        try:
+            apps.patch_namespaced_deployment_scale(
+                self.BRAIN_DEPLOYMENT, self.system_namespace, {"spec": {"replicas": replicas}},
+                _request_timeout=self.timeout)
+        except Exception as exc:
+            raise KubeUnavailable(str(exc)) from exc
 
     def probe_pod(self, name: str, timeout: float) -> bool:
         """Lightweight active probe: trusted exec of ``true`` within ``timeout``."""

@@ -103,6 +103,11 @@ class Settings(BaseSettings):
         default_factory=lambda data: data["actor_count"] + data["sandbox_slots"], ge=1)
     job_lease_seconds: float = Field(default=30, gt=0, allow_inf_nan=False)
     job_heartbeat_seconds: float = Field(default=10, gt=0, allow_inf_nan=False)
+    # Brain replicas (cluster mode only; the coordinator scales the brain Deployment).
+    brain_min_replicas: int = Field(default=1, ge=1, le=2)
+    brain_max_replicas: int = Field(default=2, ge=1, le=2)
+    brain_jobs_per_replica: int = Field(default=1, ge=1, le=10)
+    brain_scale_down_seconds: float = Field(default=30, ge=0, le=3600)
 
     # --- Failure detection (P5) ---
     pod_relist_seconds: float = Field(default=2.0, gt=0, le=60)
@@ -129,6 +134,8 @@ class Settings(BaseSettings):
     # --- Cluster identity (project-scoped; never default to other contexts) ---
     cluster_name: str = "kubeagent"
     kube_context: str = "kind-kubeagent"
+    # Running inside the cluster (T3 Deployments): ServiceAccount credentials, no context.
+    kube_in_cluster: bool = False
     system_namespace: str = "kubeagent-system"
     storage_namespace: str = "kubeagent-storage"
     sandbox_namespace: str = "kubeagent-sandbox"
@@ -209,6 +216,8 @@ class Settings(BaseSettings):
     def _cross_field_checks(self) -> Settings:
         if self.job_heartbeat_seconds >= self.job_lease_seconds / 2:
             raise ValueError("job heartbeat must be shorter than half the lease")
+        if self.brain_min_replicas > self.brain_max_replicas:
+            raise ValueError("brain_min_replicas exceeds brain_max_replicas")
         if self.standby_min > self.sandbox_slots:
             raise ValueError("standby_min exceeds sandbox_slots")
         if parse_cpu_millicores(self.sandbox_cpu_request) > parse_cpu_millicores(
@@ -247,6 +256,10 @@ class Settings(BaseSettings):
     def agent_task_status_prompt(self) -> str:
         """Read the task record template (each call reads the file again)."""
         return _read_prompt(self.agent_task_status_prompt_file)
+
+    def kubectl_context(self) -> str | None:
+        """``--context`` for trusted ``kubectl exec``; None in-cluster (ServiceAccount)."""
+        return None if self.kube_in_cluster else self.kube_context
 
     def llm_api_key(self) -> SecretStr | None:
         """API key of the selected provider (``KUBEAGENT_<PROVIDER>_API_KEY``)."""
@@ -409,13 +422,15 @@ def _env_value(line: str) -> str:
     return value.strip("'\"")
 
 
-def _shell(settings: Settings, include_secrets: bool) -> str:
+def _shell(settings: Settings, include_secrets: bool, include_llm_keys: bool = False) -> str:
     values: dict[str, Any] = {
         "CLUSTER_NAME": settings.cluster_name,
         "PG_HOST_PORT": settings.postgres_port,
         "S3_HOST_PORT": settings.s3_port,
         "S3_BUCKET": settings.s3_bucket,
         "SANDBOX_IMAGE": settings.sandbox_image,
+        "SANDBOX_NAMESPACE": settings.sandbox_namespace,
+        "POSTGRES_DB": settings.postgres_db,
     }
     if include_secrets:
         for name, secret in (("POSTGRES_PASSWORD", settings.postgres_password),
@@ -425,6 +440,10 @@ def _shell(settings: Settings, include_secrets: bool) -> str:
                 raise SystemExit(f"{name} missing: run `python -m kubeagent.config "
                                  "ensure-secrets`")
             values[name] = secret.get_secret_value()
+    if include_llm_keys:  # only scripts/deploy_app.sh, to build the brain's Secret
+        for name, secret in (("GOOGLE_API_KEY", settings.google_api_key),
+                             ("ANTHROPIC_API_KEY", settings.anthropic_api_key)):
+            values[name] = secret.get_secret_value() if secret is not None else ""
     return "\n".join(f"{k}={shlex.quote(str(v))}" for k, v in values.items())
 
 
@@ -436,7 +455,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"{DEFAULT_ENV_FILE}: " + (f"filled {', '.join(filled)}" if filled
                                          else "storage secrets present"))
     elif command == "shell":
-        print(_shell(project_settings(), "--secrets" in args))
+        print(_shell(project_settings(), "--secrets" in args, "--llm-keys" in args))
     elif command == "show":
         settings = project_settings()
         for name in Settings.model_fields:

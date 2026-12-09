@@ -1,0 +1,240 @@
+# Trusted KubeAgent roles in kubeagent-system (PROJECT_SPEC 15.1, 15.5), applied by
+# scripts/deploy_app.sh, which fills @IMAGE@, @SANDBOX_NS@, @POSTGRES_DB@, @S3_BUCKET@ and
+# creates the per-role Secrets from the git-ignored .env. Each role gets only the
+# credentials and Kubernetes permissions it needs:
+#   api          PostgreSQL + RustFS (read committed archives for the file panel); no RBAC
+#   coordinator  PostgreSQL; sandbox Pods, Node/Lease read, brain Deployment scale
+#   brain        PostgreSQL + RustFS + LLM key; interim pods/exec in the sandbox namespace
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: kubeagent-api, namespace: kubeagent-system}
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: kubeagent-coordinator, namespace: kubeagent-system}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: kubeagent-brain, namespace: kubeagent-system}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: kubeagent-coordinator-sandbox, namespace: "@SANDBOX_NS@"}
+rules:
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [get, list, watch, create, delete, patch]
+  - apiGroups: [""]
+    resources: [pods/exec]   # active liveness probe (`true`), until the T4 executor
+    verbs: [create, get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: kubeagent-coordinator-sandbox, namespace: "@SANDBOX_NS@"}
+subjects: [{kind: ServiceAccount, name: kubeagent-coordinator, namespace: kubeagent-system}]
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: kubeagent-coordinator-sandbox}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: kubeagent-coordinator-leases, namespace: kube-node-lease}
+rules:
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    verbs: [get, list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: kubeagent-coordinator-leases, namespace: kube-node-lease}
+subjects: [{kind: ServiceAccount, name: kubeagent-coordinator, namespace: kubeagent-system}]
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: kubeagent-coordinator-leases}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: {name: kubeagent-coordinator-nodes}
+rules:
+  - apiGroups: [""]
+    resources: [nodes]
+    verbs: [get, list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: {name: kubeagent-coordinator-nodes}
+subjects: [{kind: ServiceAccount, name: kubeagent-coordinator, namespace: kubeagent-system}]
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: kubeagent-coordinator-nodes}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: kubeagent-coordinator-brain-scale, namespace: kubeagent-system}
+rules:
+  - apiGroups: [apps]
+    resources: [deployments/scale]
+    resourceNames: [kubeagent-brain]
+    verbs: [get, patch, update]
+  - apiGroups: [apps]
+    resources: [deployments]
+    resourceNames: [kubeagent-brain]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: kubeagent-coordinator-brain-scale, namespace: kubeagent-system}
+subjects: [{kind: ServiceAccount, name: kubeagent-coordinator, namespace: kubeagent-system}]
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: kubeagent-coordinator-brain-scale}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: kubeagent-brain-exec, namespace: "@SANDBOX_NS@"}
+rules:
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [get]
+  - apiGroups: [""]
+    resources: [pods/exec]
+    verbs: [create, get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: kubeagent-brain-exec, namespace: "@SANDBOX_NS@"}
+subjects: [{kind: ServiceAccount, name: kubeagent-brain, namespace: kubeagent-system}]
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: kubeagent-brain-exec}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: kubeagent-env, namespace: kubeagent-system}
+data:
+  KUBEAGENT_KUBE_IN_CLUSTER: "true"
+  KUBEAGENT_SANDBOX_NAMESPACE: "@SANDBOX_NS@"
+  KUBEAGENT_POSTGRES_HOST: postgres.kubeagent-storage.svc.cluster.local
+  KUBEAGENT_POSTGRES_PORT: "5432"
+  KUBEAGENT_POSTGRES_DB: "@POSTGRES_DB@"
+  KUBEAGENT_S3_HOST: rustfs.kubeagent-storage.svc.cluster.local
+  KUBEAGENT_S3_PORT: "9000"
+  KUBEAGENT_S3_BUCKET: "@S3_BUCKET@"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: kubeagent-coordinator, namespace: kubeagent-system, labels: {app: kubeagent-coordinator}}
+spec:
+  replicas: 1            # single scheduler (PROJECT_SPEC 6); never scale above 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: kubeagent-coordinator}}
+  template:
+    metadata: {labels: {app: kubeagent-coordinator, kubeagent.io/role: coordinator}}
+    spec:
+      serviceAccountName: kubeagent-coordinator
+      nodeSelector: {kubeagent.io/role: system}
+      tolerations:
+        - {key: node-role.kubernetes.io/control-plane, operator: Exists, effect: NoSchedule}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10002
+        runAsGroup: 10002
+        seccompProfile: {type: RuntimeDefault}
+      terminationGracePeriodSeconds: 10
+      containers:
+        - name: coordinator
+          image: "@IMAGE@"
+          imagePullPolicy: Never
+          args: [coordinator]
+          envFrom:
+            - configMapRef: {name: kubeagent-env}
+            - secretRef: {name: kubeagent-db}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
+          resources:
+            requests: {cpu: 100m, memory: 256Mi}
+            limits: {cpu: "1", memory: 768Mi}
+          volumeMounts: [{name: tmp, mountPath: /tmp}]
+      volumes: [{name: tmp, emptyDir: {}}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: kubeagent-brain, namespace: kubeagent-system, labels: {app: kubeagent-brain}}
+spec:
+  replicas: 1            # 1..2, adjusted by the coordinator (PROJECT_SPEC 15.3)
+  selector: {matchLabels: {app: kubeagent-brain}}
+  template:
+    metadata: {labels: {app: kubeagent-brain, kubeagent.io/role: brain}}
+    spec:
+      serviceAccountName: kubeagent-brain
+      nodeSelector: {kubeagent.io/role: system}
+      tolerations:
+        - {key: node-role.kubernetes.io/control-plane, operator: Exists, effect: NoSchedule}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10002
+        runAsGroup: 10002
+        seccompProfile: {type: RuntimeDefault}
+      terminationGracePeriodSeconds: 120   # finish the running job; else its lease expires
+      containers:
+        - name: brain
+          image: "@IMAGE@"
+          imagePullPolicy: Never
+          args: [brain]
+          envFrom:
+            - configMapRef: {name: kubeagent-env}
+            - secretRef: {name: kubeagent-db}
+            - secretRef: {name: kubeagent-s3}
+            - secretRef: {name: kubeagent-llm}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
+          resources:
+            requests: {cpu: 200m, memory: 512Mi}
+            limits: {cpu: "2", memory: 1536Mi}
+          volumeMounts: [{name: tmp, mountPath: /tmp}]
+      volumes: [{name: tmp, emptyDir: {}}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: kubeagent-api, namespace: kubeagent-system, labels: {app: kubeagent-api}}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: kubeagent-api}}
+  template:
+    metadata: {labels: {app: kubeagent-api, kubeagent.io/role: api}}
+    spec:
+      serviceAccountName: kubeagent-api
+      automountServiceAccountToken: false
+      nodeSelector: {kubeagent.io/role: system}
+      tolerations:
+        - {key: node-role.kubernetes.io/control-plane, operator: Exists, effect: NoSchedule}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10002
+        runAsGroup: 10002
+        seccompProfile: {type: RuntimeDefault}
+      terminationGracePeriodSeconds: 10
+      containers:
+        - name: api
+          image: "@IMAGE@"
+          imagePullPolicy: Never
+          args: [api, --host, 0.0.0.0, --port, "8000"]
+          envFrom:
+            - configMapRef: {name: kubeagent-env}
+            - secretRef: {name: kubeagent-db}
+            - secretRef: {name: kubeagent-s3}
+          ports: [{containerPort: 8000, name: http}]
+          readinessProbe:
+            tcpSocket: {port: 8000}
+            periodSeconds: 5
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
+          resources:
+            requests: {cpu: 100m, memory: 384Mi}
+            limits: {cpu: "1", memory: 1Gi}
+          volumeMounts: [{name: tmp, mountPath: /tmp}]
+      volumes: [{name: tmp, emptyDir: {}}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: kubeagent-api, namespace: kubeagent-system}
+spec:
+  selector: {app: kubeagent-api}
+  ports: [{name: http, port: 8000, targetPort: 8000}]

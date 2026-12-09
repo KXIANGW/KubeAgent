@@ -119,6 +119,31 @@ make serve                          # http://127.0.0.1:8000/ui
 
 Demo 流程見 [demo.md](demo.md)。
 
+### 分開的角色
+
+`make serve` 在一個程序內跑 api、coordinator、brain 三個角色（內嵌 brain）。要分開執行時，各開一個終端機（三者都讀同一份 `.env` 與 `config/kubeagent.yaml`）：
+
+```bash
+make coordinator    # 分配、Sandbox Pool、閒置回收、Pod 與 Node 故障處理；不需要 S3 與 LLM 金鑰
+make brain          # 認領 job、還原 workspace、執行 agent、提交 recovery point
+make api            # FastAPI + UI，port 8000；只連 PostgreSQL 與 RustFS
+```
+
+### 部署到叢集
+
+把三個角色以 Deployment 部署到 `kubeagent-system`。每個角色有自己的 ServiceAccount 和最小權限，憑證由腳本從 `.env` 建立成 Secret，不會進 Git。
+
+```bash
+scripts/build_app_image.sh                     # 建 image 並載入 control-plane，最後一行是 image 名稱
+scripts/deploy_app.sh kubeagent-app:<tag>      # 建立 Secret、套用 manifest、等待 rollout
+kubectl --context kind-kubeagent -n kubeagent-system port-forward svc/kubeagent-api 8001:8000
+```
+
+- 要和 host 模式的 Demo 並存時，用 `APP_SANDBOX_NS`、`APP_POSTGRES_DB`、`APP_S3_BUCKET` 指定另一組 namespace、資料庫與 bucket。namespace 必須已存在，並和 `kubeagent-sandbox` 一樣設定 PSS restricted 與 default-deny NetworkPolicy。
+- Coordinator 依未處理的 job 數，把 brain 的副本數調整在 1 到 2 之間（見 [configuration.md](configuration.md) 的 `brain_*`）。
+- 腳本透過 `scripts/py` 執行專案的 Python。若目前啟用的 venv 屬於另一份 checkout（例如 git worktree），請用 `PYTHON=<這份 checkout>/.venv/bin/python` 指定，否則 Secret 可能缺少 LLM 金鑰（腳本會警告）。
+- 停止：`kubectl --context kind-kubeagent -n kubeagent-system scale deploy/kubeagent-coordinator deploy/kubeagent-brain deploy/kubeagent-api --replicas=0`。Coordinator 停止後，它的 sandbox Pod 會留在 namespace 中，下次啟動時的核對會刪除。
+
 ## 清理
 
 先停止 `make serve`，再由小到大選一個：

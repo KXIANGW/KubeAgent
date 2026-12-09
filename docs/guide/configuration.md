@@ -66,6 +66,10 @@ llm:
 | `brain_concurrency` | `actor_count` + `sandbox.slots` | 每個 Brain 同時執行的 job 上限。被 fence 的 job 要等 runner 在下一步發現才會結束，所以多留恢復用的名額 |
 | `job_lease_seconds` | 30 | Brain 租約秒數；到期後由 Coordinator 撤銷舊 Pod 的租用並恢復 Actor |
 | `job_heartbeat_seconds` | 10 | 執行中的 job 續約間隔，必須小於租約的一半 |
+| `brain_min_replicas`／`brain_max_replicas` | 1／2 | 叢集模式下 Brain Deployment 的副本數範圍 |
+| `brain_jobs_per_replica` | 1 | Coordinator 以「未處理 job 數 ÷ 此值」（無條件進位）決定 Brain 副本數，再限制在上述範圍內 |
+| `brain_scale_down_seconds` | 30 | 較低的副本數目標持續這麼久才縮減；增加則立即生效 |
+| `kube_in_cluster` | false | 部署在叢集內時設 true（ConfigMap 已設定）：使用 ServiceAccount，`kubectl exec` 不帶 `--context` |
 | `idle_timeout_seconds` | 60 | 任務結束後閒置多久回收 Pod |
 | `tool_timeout_seconds` | 60 | 單一工具呼叫的 timeout |
 | `postgres.port` | 15432 | 主機連到 PostgreSQL 的 port |
