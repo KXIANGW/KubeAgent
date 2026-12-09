@@ -44,7 +44,7 @@ sandbox:
   slots: 2                      # default 2, max 3
   runtime: gvisor               # gvisor (target) | runc (baseline only)
 
-standby_min: 1                 # Prewarm clean, single-use Pods while the queue is empty.
+standby_min: 0                 # demo setting (2026-12-10): no prewarmed Pod, so the Pod count can reach 0. 1 = prewarm a clean, single-use Pod while the queue is empty.
 idle_reclaim_when_queued: false  # demo setting (2026-12-10): an idle Actor keeps its Pod until idle_timeout_seconds even when others queue; code default true
 idle_timeout_seconds: 30       # demo setting (2026-12-10, user decision); spec/code default is 60
 tool_timeout_seconds: 60

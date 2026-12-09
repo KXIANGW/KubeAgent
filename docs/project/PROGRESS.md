@@ -327,6 +327,11 @@ See AGENTS.md and PROJECT_SPEC.md. No Redis, no third-party agent runtime, no Go
 - 未驗證：`docker/metadata-action` 需要 GitHub token，act 中無法執行（已在副本中跳過此步驟後驗證其餘步驟）；GHCR login／push 與實際 tag 只能 push 到 GitHub 後確認。integration tests（kind＋gVisor）不在 CI。
 - GitHub 實測：使用者同意後經 SSH push `2672d86` 到 `main`，run 48373031202（push 事件）三個 job 全部成功，`images` job 約 2.5 分鐘；GHCR 可匿名讀取 `kxiangw/kubeagent-app` 與 `kxiangw/kubeagent-sandbox` 的 tag：`main`、`latest`、`sha-2672d86`。semver tag（`v*`）尚未實測。L3（kind integration 上 CI）延後討論。
 
+### 2026-12-10 — Demo 關閉 standby Pod — Claude Code
+
+- 使用者的 Demo 要看到 sandbox Pod 由 2→1→0：`config/kubeagent.yaml` 的 `standby_min` 由 1 改為 0（程式預設即為 0）。`experiments/roles_host_check.py`（host 模式）改為明確設定 `KUBEAGENT_STANDBY_MIN=1`，繼續驗證 standby 租用。demo.md、configuration.md 同步更新。
+- 驗證：unit 157 passed；重建並部署後 coordinator 讀到 standby_min 0／idle 30.0／early reclaim False；`kubeagent-sandbox` 無任何 Pod；https://kubeagent.kxiangw.dev/health 200。
+
 ### 2026-12-10 — Demo 關閉提早回收 — Claude Code
 
 - 使用者決定：`config/kubeagent.yaml` 的 `idle_reclaim_when_queued` 改為 false，閒置的 Actor 保有 Pod 直到 30 秒逾時，讓 Demo 能展示閒置保留；程式預設仍為 true。`tests/runtime/test_sandbox_pool.py` 的 fixture 與 `experiments/roles_host_check.py`（host 模式）改為明確開啟提早回收，繼續驗證該功能（叢集模式的 roles_host_check 會使用 image 內的設定，需另行開啟）。demo.md（Demo 2 改為等 `IDLE_TIMEOUT`）、configuration.md、README 同步更新。
