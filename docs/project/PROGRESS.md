@@ -47,7 +47,7 @@ Valid status: NOT STARTED / IN PROGRESS / BLOCKED / VERIFIED / DEFERRED. VERIFIE
 | Full scheduler/restart/orphan/failure injection suite | DEFERRED | — |
 | Worker 執行容量延伸 | DEFERRED | [預建乾淨 Pod、常駐 Worker＋獨立 Actor sandbox](../design/WORKER_OPTIMIZATION.md)已記錄採納條件與驗收方式，待主要功能及 Demo 驗收穩定後評估 |
 | GitHub Actions CI + GHCR images（12/10 使用者要求） | VERIFIED（GitHub run 48373031202；kind integration／L3 不在 CI，待討論） | `.github/workflows/ci.yml`：`lint`、`test`（PostgreSQL service，241 passed、0 skipped）、`images`（建置＋smoke test，push 到 `main`／`v*` 才推 GHCR）；見下方 12/10 紀錄 |
-| Cloudflare Tunnel 對外公開（12/10 使用者要求） | IN PROGRESS（叢集端已驗證；等 Cloudflare tunnel token） | 見下方 12/10 紀錄 |
+| Cloudflare Tunnel 對外公開（12/10 使用者要求） | VERIFIED（https://kubeagent.kxiangw.dev；token 待使用者更換） | 見下方 12/10 紀錄 |
 | P8 optional tooling | DEFERRED | — |
 
 ## Session log
@@ -332,7 +332,8 @@ See AGENTS.md and PROJECT_SPEC.md. No Redis, no third-party agent runtime, no Go
 - 範圍：使用者要求以 `kubeagent.kxiangw.dev` 對外公開，由 Cloudflare 負責轉發與防護；不做 app 端的登入限制（曾實作後依使用者指示撤回，app 程式碼未變）。
 - 變更：`deploy/kubernetes/cloudflared.yaml`（cloudflared 2026.12.0 固定 digest、2 副本、uid 65532、唯讀 rootfs、無 SA token、token 以 Secret 檔案掛載、`/ready` probe）；`networkpolicy.yaml` 新增 `api-ingress-tunnel-only`（api 只接受 cloudflared 與 node network 的 kubelet probe）與 `cloudflared-edge-only`（只能連 DNS、api:8000、公開 IP 的 7844/443，排除私有、CGNAT、loopback、link-local）；`scripts/deploy_tunnel.sh`（token 從 `.local/secrets/cloudflare-tunnel-token` 或 stdin 經 stdin 建 Secret，不印出、不經 argv，先檢查 token 格式，再套用 policy 與 Deployment）；setup.md 新增 Cloudflare 後台步驟與建議防護。
 - 驗證（真實 kind）：重新部署三個角色後，以 app image 建兩個測試 Pod 探測。帶 `app=kubeagent-cloudflared` 的 Pod：api svc、Cloudflare edge 198.41.192.27:7844、api.cloudflare.com:443 可連；PostgreSQL、example.com:80、區網閘道 192.168.0.1、Docker 主機 172.18.0.1 皆 timeout。無 label 的 Pod 連 api timeout。port-forward 的 `/health`、`/ui` 正常，api readiness 正常。`deploy_tunnel.sh` 無 token、token 格式錯誤時皆拒絕且未部署。測試 Pod 已刪除。
-- 待完成：使用者在 Cloudflare 建立 tunnel 與 public hostname、提供 token 後，部署 connector 並以 https://kubeagent.kxiangw.dev 實測（含 UDP 7844／QUIC、Gradio 經 HTTPS）。
+- 外部實測：使用者在 Cloudflare（Networking → Tunnels）建立 tunnel 與 published application route（`http://kubeagent-api.kubeagent-system.svc.cluster.local:8000`）。`deploy_tunnel.sh` 部署後兩個 connector Ready，precheck 的 QUIC（UDP 7844）與 HTTP/2 皆通過，共 8 條連線。https://kubeagent.kxiangw.dev：`/health` 200（`server: cloudflare`）、`/` 307 到 `/ui`、`/ui/` 200、Gradio config 的 root 為 `https://kubeagent.kxiangw.dev/ui`（不需調整 uvicorn）、錯誤密碼 401；以 demo 帳號經 REST 登入並讀取 `/actor/me`，以 gradio_client 經 queue 呼叫 `/do_login` 成功。DNS 記錄剛建立時前兩次連線失敗，之後正常。
+- 安全：token 只存在 `.local/secrets/cloudflare-tunnel-token`（600、git-ignored）與 Secret `kubeagent-cloudflared`；tracked 檔案、Git 歷史、app image 的 `/app` 搜尋皆無。token 曾貼在對話中，已建議使用者在 Cloudflare 更換後重跑 `deploy_tunnel.sh`。HTTP 未強制轉 HTTPS（使用者可在 Cloudflare 開啟 Always Use HTTPS）。
 
 ### 2026-12-10 — CI 路徑過濾與各 image 依內容發佈 — Claude Code
 
