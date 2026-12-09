@@ -14,7 +14,7 @@ make serve          # http://127.0.0.1:8000/ui
 - 從其他電腦看時，用 SSH 或 VS Code 把 8000 port 轉到本機。
 - 另開一個終端機執行 `make pods`，觀察 Pod、Actor 與 epoch。
 - `make serve` 的終端機會顯示不屬於任何使用者的事件：`NODE_FAILURE_CONFIRMED`、`SLOT_QUARANTINED`、`SLOT_RELEASED`、`NODE_RECOVERED`。
-- Sandbox Pool：`config/kubeagent.yaml` 的 `standby_min` 目前為 0（Demo 設定），所有 Actor 都 suspend 時 Pod 數會歸零。設為 1 時，沒有人排隊時平台會用空的 slot 預建一個 standby Pod（`ka-standby-s<slot>-…`），`make pods` 在所有 Actor 都 suspend 時仍會看到 1 個 Pod；租用時 Actor 直接拿到這個 Pod，`ALLOCATION_RESERVED` 事件的 `source` 是 `standby`，Pod 名稱不會改成 `ka-actor-…`。
+- Sandbox Pool：沒有人排隊時，平台會用空的 slot 預建一個 standby Pod（`ka-standby-s<slot>-…`，`config/kubeagent.yaml` 的 `standby_min: 1`）。所以 `make pods` 在所有 Actor 都 suspend 時仍會看到 1 個 Pod；租用時 Actor 直接拿到這個 Pod，`ALLOCATION_RESERVED` 事件的 `source` 是 `standby`，Pod 名稱不會改成 `ka-actor-…`。
 
 ## 兩種 prompt
 
