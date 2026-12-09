@@ -62,7 +62,6 @@ from kubeagent.runtime.pods import (
 )
 from kubeagent.runtime.runner import (
     NoopLifecycle,
-    TaskContext,
     TaskOutcome,
     TaskRunner,
     WorkspaceLifecycle,
@@ -302,24 +301,6 @@ class RuntimeController:
         with self.db.tx() as conn:
             append_event(conn, event_type, actor_id=actor_id, task_id=task_id, epoch=epoch,
                          payload=payload)
-
-    def _context(self, actor: dict[str, Any], task: dict[str, Any] | None) -> TaskContext:
-        actor_id, epoch = actor["actor_id"], actor["lease_epoch"]
-        task_id = task["task_id"] if task else ""
-        return TaskContext(
-            settings=self.settings,
-            actor_id=actor_id,
-            task_id=task_id,
-            prompt=task["prompt"] if task else "",
-            epoch=epoch,
-            pod_name=actor["pod_name"],
-            pod_uid=actor["pod_uid"],
-            node_name=actor["node_name"],
-            is_current=lambda: self.epoch_is_current(actor_id, epoch),
-            emit=lambda t, p: self.emit(actor_id, task_id or None, epoch, t, p),
-            kind=(task or {}).get("kind") or "agent",
-            payload=(task or {}).get("payload"),
-        )
 
     # ------------------------------------------------------------------ public API
 
@@ -1121,9 +1102,24 @@ class RuntimeController:
                 "AND status='DONE' AND processed_at IS NULL RETURNING *").fetchall()
         for row in expired:
             if row["kind"] == "run_task":
-                self._submit_job(row["actor_id"], self._apply_run_task, row)
+                self._submit_job(row["actor_id"], self._apply_or_retry, row)
         for row in done:
-            self._submit_job(row["actor_id"], self._apply_run_task, row)
+            self._submit_job(row["actor_id"], self._apply_or_retry, row)
+
+    def _apply_or_retry(self, row: dict[str, Any]) -> None:
+        """Apply a run_task result; if that fails (e.g. PostgreSQL briefly unavailable),
+        un-mark the job so the next tick applies it again (each step is idempotent: it
+        checks the Actor's epoch and status under its row lock)."""
+        try:
+            self._apply_run_task(row)
+        except Exception:
+            try:
+                with self.db.tx() as conn:
+                    conn.execute("UPDATE brain_jobs SET processed_at=NULL WHERE job_id=%s",
+                                 (row["job_id"],))
+            except Exception:  # noqa: BLE001 - the original error is re-raised below
+                log.exception("could not re-queue job %s", row["job_id"])
+            raise
 
     def _apply_run_task(self, row: dict[str, Any]) -> None:
         actor_id, task_id, epoch = row["actor_id"], row["task_id"], row["epoch"]

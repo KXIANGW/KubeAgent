@@ -10,8 +10,8 @@ RUN pip install --no-cache-dir -r /tmp/requirements-app.txt \
  && groupadd -g 10002 kubeagent \
  && useradd -u 10002 -g 10002 -M -d /app -s /usr/sbin/nologin kubeagent
 
-# Interim tool channel (PROJECT_SPEC 15.4, until T4): the brain runs trusted
-# `kubectl exec` with its in-cluster ServiceAccount.
+# Tool channel (PROJECT_SPEC 15.4): the brain runs trusted `kubectl exec` with its
+# in-cluster ServiceAccount (pods/exec in the sandbox namespace only).
 COPY kubectl /usr/local/bin/kubectl
 
 WORKDIR /app

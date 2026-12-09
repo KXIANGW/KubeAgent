@@ -20,6 +20,7 @@ import gradio as gr
 from kubeagent.agent.graph import test_status_text
 from kubeagent.agent.tools import MAX_WRITE_BYTES
 from kubeagent.api.service import (
+    MAX_FILES_PER_SAVE,
     SECURITY_EVENTS,
     ActorBusy,
     AuthError,
@@ -400,6 +401,8 @@ def build_page(service: KubeAgentService) -> gr.Blocks:
             return ""
         try:
             user = service.user(token)
+            if len(uploads) > MAX_FILES_PER_SAVE:  # before reading any of them
+                return f"⚠️ At most {MAX_FILES_PER_SAVE} files per upload."
             items = []
             for local in uploads:
                 if os.path.getsize(local) > MAX_WRITE_BYTES:

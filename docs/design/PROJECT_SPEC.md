@@ -9,9 +9,9 @@
 
 傳統 One Actor per Pod 可能因間歇性 coding tasks 長期占用 Sandbox；Kubernetes 重建 Pod 亦不會自動恢復 Agent workflow 或修改過的程式碼。本專題自主設計 Actor-aware runtime，利用 K8s 調度與隔離建立可重現的多使用者執行平台。
 
-必做五項：Actor/Worker Lifecycle Separation、Stateful Suspend/Resume、Actor-level Compute Multiplexing（分時共享執行容量）、Sandbox Isolation、Application-level Fault Recovery。Coding Agent 及 UI 僅為驗證 workload，不做模型訓練或推理能力 benchmark。此方案是 Substrate-inspired，並非其完整 runtime-level multiplexing 或 process snapshot 復現。
+必做五項：Actor/Worker Lifecycle Separation、Stateful Suspend/Resume、Actor-level Compute Multiplexing（分時共享執行容量）、Sandbox Isolation、Application-level Fault Recovery。Coding Agent 及 UI 僅為驗證 workload，不做模型訓練或推理能力 benchmark。本專題在應用層實作這些理念，不做 runtime-level multiplexing 或 process snapshot。
 
-不做：Go、Substrate Runtime、Agent Sandbox Controller、Redis、任意語言環境、Process/RAM/Rootfs Snapshot、transparent migration、tool-level scheduling、persistent REPL/background services、完整 IDE 或 K8s dashboard、跨實體機高可用、exactly-once arbitrary external side effects。
+不做：Go、現成的 agent runtime、Agent Sandbox Controller、Redis、任意語言環境、Process/RAM/Rootfs Snapshot、transparent migration、tool-level scheduling、persistent REPL/background services、完整 IDE 或 K8s dashboard、跨實體機高可用、exactly-once arbitrary external side effects。
 
 ## 2. Technology stack
 
@@ -342,7 +342,7 @@ KubeAgent/
 
 已確定的核心決策維持 v2.0；以下為本交接文件補充的保守實作預設，不是使用者已逐項指定或驗證的成果：single trusted application replica/process、busy API 409、demo auth/session、archive member count 2000、quarantined slot fail closed、node pause demo 預留一 slot、實驗每組建議三次、初始版本化 schema 及 durable event cursor。可在不違反核心要求的前提下調整並記錄理由。
 
-PoC gates：remote Docker/kind permissions；node image/containerd/runsc 相容；kindnet policy enforcement；binary exec tar 傳輸與安全還原；LangGraph explicit checkpoint ID restore 或 §8.4 核准 JSONB recovery；health probe latency/false positive；storage persistence across sandbox node failure。全部尚待實作驗證。無法滿足時先回報，不偷偷替換安全或容錯目標。P0 記錄實際開發機器及 Docker 權限；目前未確認主機。
+PoC gates：remote Docker/kind permissions；node image/containerd/runsc 相容；kindnet policy enforcement；binary exec tar 傳輸與安全還原；LangGraph explicit checkpoint ID restore 或 §8.4 核准 JSONB recovery；health probe latency/false positive；storage persistence across sandbox node failure。（原始提案時的待驗證項目，皆已於 P0–P6 驗證，結果見 PROGRESS。）無法滿足時先回報，不偷偷替換安全或容錯目標。P0 記錄實際開發機器及 Docker 權限。
 
 ## 15. Target architecture v3（branch `feat/target-architecture`）
 
@@ -354,7 +354,7 @@ PoC gates：remote Docker/kind permissions；node image/containerd/runsc 相容�
 |---|---|---|---|
 | 前端／API | 1..N | FastAPI＋Gradio：登入、送任務、對話、檔案面板、事件 | 只有 PG；無 K8s 權限 |
 | 控制 Coordinator | 1 | FIFO 分配、Sandbox Pool、idle 回收、Pod watch、Node Lease/probe、quarantine、啟動核對、處理大腦回報的 job 結果、大腦副本數 | sandbox namespace Pod 建刪查 watch patch、Node/Lease 唯讀、大腦 Deployment scale；有 PG，沒有 S3 與 LLM 憑證 |
-| Agent 大腦 Brain | 1..2 | 從 PG 認領 job（restore／run_task／checkpoint），還原 workspace、驅動 LangGraph、派送工具、提交 recovery point | PG、S3、LLM；工具通道見 15.4；目標無 K8s RBAC |
+| Agent 大腦 Brain | 1..2 | 從 PG 認領 job（restore／run_task／checkpoint），還原 workspace、驅動 LangGraph、派送工具、提交 recovery point | PG、S3、LLM；sandbox namespace 的 `pods get`＋`pods/exec`（工具通道，見 15.4） |
 | Sandbox Pod | 0..上限 | 不可信 Python 工作區，一個 Pod 只有一個 gVisor sandbox、一次只租給一個 session | 無 SA token、無憑證、PSS restricted |
 
 同一個 image 提供 `python -m kubeagent.app {api,coordinator,brain,serve}`。`serve` 在單一程序內同時跑三個角色（開發與 host 模式），但仍經 PG job 表交接，與分開部署走同一條程式路徑。所有 Actor／slot 狀態轉換只由 Coordinator 執行；大腦只執行 job 並回報結果。
@@ -380,8 +380,8 @@ PoC gates：remote Docker/kind permissions；node image/containerd/runsc 相容�
 
 ### 15.4 工具通道
 
-- T1–T3：大腦以既有可信 `kubectl exec`（固定 argv、binary stdin/stdout、無 TTY）操作 sandbox，叢集模式下大腦暫時需要 sandbox namespace 的 `pods/exec`（揭露為缺口）。
-- T4 目標：sandbox image 內的執行程式（stdlib HTTP、port 8080、PID 1 下的子程序）提供 `/healthz` 與 `/exec`（argv、stdin、timeout、輸出上限、逾時殺整個 process group 並回報是否確認停止）。每次租用由 Coordinator 產生一次性 token 存在 PG，大腦帶 token 呼叫；Pod 只用一次，執行程式綁定第一個通過驗證的 token。NetworkPolicy 只放行大腦（與 Coordinator 的 health probe）進入 8080，對外仍全擋。workspace 傳輸沿用相同 tar argv、相同 archive 驗證。完成後大腦移除 `pods/exec`。
+- 大腦以可信 `kubectl exec`（固定 argv、binary stdin/stdout、無 TTY）操作 sandbox，host 模式與叢集模式相同。叢集模式下大腦只有 sandbox namespace 的 `pods get`＋`pods/exec`，不能建立、刪除 Pod，也不能讀 Secret。每個工具步驟前後都做 epoch fencing；Pod UID 在建立、租用與刪除時核對，exec 本身以 Pod 名稱定位（名稱含 epoch 或隨機字尾，controller 不重用名稱）。
+- 2026-12-09 使用者決定不另做 sandbox 內的 HTTP 執行通道：目前規模（≤5 Actor、≤3 sandbox）下 apiserver 不是瓶頸，大腦本來就持有 PG／S3 憑證，移除 `pods/exec` 的增益有限，且 host 模式無法直連 Pod IP。
 
 ### 15.5 部署（T3）
 
@@ -390,7 +390,6 @@ PoC gates：remote Docker/kind permissions；node image/containerd/runsc 相容�
 
 ## 14. References (from proposal)
 
-- Agent Substrate (design reference only): https://github.com/agent-substrate/substrate
 - kind: https://kind.sigs.k8s.io/ ; v0.24.0 release: https://github.com/kubernetes-sigs/kind/releases/tag/v0.24.0
 - Kubernetes docs / leases / network policy: https://kubernetes.io/docs/ ; https://kubernetes.io/docs/concepts/architecture/leases/ ; https://kubernetes.io/docs/concepts/services-networking/network-policies/
 - gVisor: https://gvisor.dev/docs/ ; Agent Sandbox setup reference: https://github.com/kubernetes-sigs/agent-sandbox

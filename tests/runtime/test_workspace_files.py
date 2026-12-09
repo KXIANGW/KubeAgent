@@ -41,8 +41,8 @@ class WritableSandbox(FakeSandbox):
 
     def exec(self, argv, stdin=None, timeout=None, max_stdout=None, stdout_sink=None,
              kill_on_output_limit=False):
-        if argv[:3] == ["python3", "-c", WRITE_SCRIPT]:
-            self.files[argv[3]] = stdin
+        if argv[:4] == ["python3", "-I", "-c", WRITE_SCRIPT]:
+            self.files[argv[4]] = stdin
             return ExecResult(0, str(len(stdin)).encode(), b"", False, False, False, False,
                               0.01)
         return super().exec(argv, stdin, timeout, max_stdout, stdout_sink,

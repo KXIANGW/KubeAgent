@@ -3,8 +3,8 @@
 # creates the per-role Secrets from the git-ignored .env. Each role gets only the
 # credentials and Kubernetes permissions it needs:
 #   api          PostgreSQL + RustFS (read committed archives for the file panel); no RBAC
-#   coordinator  PostgreSQL; sandbox Pods, Node/Lease read, brain Deployment scale
-#   brain        PostgreSQL + RustFS + LLM key; interim pods/exec in the sandbox namespace
+#   coordinator  PostgreSQL; sandbox Pods, Node Lease list, brain Deployment scale
+#   brain        PostgreSQL + RustFS + LLM key; pods/exec in the sandbox namespace (tools)
 apiVersion: v1
 kind: ServiceAccount
 metadata: {name: kubeagent-api, namespace: kubeagent-system}
@@ -26,7 +26,7 @@ rules:
     resources: [pods]
     verbs: [get, list, watch, create, delete, patch]
   - apiGroups: [""]
-    resources: [pods/exec]   # active liveness probe (`true`), until the T4 executor
+    resources: [pods/exec]   # active liveness probe (`true`)
     verbs: [create, get]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
@@ -41,7 +41,7 @@ metadata: {name: kubeagent-coordinator-leases, namespace: kube-node-lease}
 rules:
   - apiGroups: [coordination.k8s.io]
     resources: [leases]
-    verbs: [get, list]
+    verbs: [list]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -50,31 +50,13 @@ subjects: [{kind: ServiceAccount, name: kubeagent-coordinator, namespace: kubeag
 roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: kubeagent-coordinator-leases}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRole
-metadata: {name: kubeagent-coordinator-nodes}
-rules:
-  - apiGroups: [""]
-    resources: [nodes]
-    verbs: [get, list]
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRoleBinding
-metadata: {name: kubeagent-coordinator-nodes}
-subjects: [{kind: ServiceAccount, name: kubeagent-coordinator, namespace: kubeagent-system}]
-roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: kubeagent-coordinator-nodes}
----
-apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata: {name: kubeagent-coordinator-brain-scale, namespace: kubeagent-system}
 rules:
   - apiGroups: [apps]
     resources: [deployments/scale]
     resourceNames: [kubeagent-brain]
-    verbs: [get, patch, update]
-  - apiGroups: [apps]
-    resources: [deployments]
-    resourceNames: [kubeagent-brain]
-    verbs: [get]
+    verbs: [get, patch]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

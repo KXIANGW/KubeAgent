@@ -65,7 +65,7 @@ def test_timeout_reaps_processes():
                    ExecResult(0, b"2", b"", False, False, False, False, 0.1)])
     result = tools(ctx).call("run_tests", {}, "c")
     assert result.status == "TIMEOUT" and result.extra["reaped_processes"] == 2
-    assert ctx.execs[1][0:2] == ["python3", "-c"]  # reaper ran
+    assert ctx.execs[1][0:3] == ["python3", "-I", "-c"]  # reaper ran
 
 
 def test_timeout_without_confirmed_cleanup_loses_sandbox():

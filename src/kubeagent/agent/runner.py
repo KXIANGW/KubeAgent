@@ -18,7 +18,10 @@ from kubeagent.runtime.runner import SandboxLost, StaleAssignment, TaskContext, 
 
 RESTORE_ARGV = ["tar", "-xzf", "-", "-C", "/workspace", "--no-same-owner",
                 "--no-same-permissions"]
-EMPTY_CHECK = ["python3", "-c", "import os,sys; sys.exit(1 if os.listdir('/workspace') else 0)"]
+# Platform helpers run Python in isolated mode (-I): no /workspace or PYTHON* variables on
+# the import path, so files the agent wrote cannot replace the modules a helper imports.
+EMPTY_CHECK = ["python3", "-I", "-c",
+               "import os,sys; sys.exit(1 if os.listdir('/workspace') else 0)"]
 
 
 class WorkflowRecovery(Protocol):

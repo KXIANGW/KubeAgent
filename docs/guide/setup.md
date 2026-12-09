@@ -141,7 +141,8 @@ kubectl --context kind-kubeagent -n kubeagent-system port-forward svc/kubeagent-
 
 - 要和 host 模式的 Demo 並存時，用 `APP_SANDBOX_NS`、`APP_POSTGRES_DB`、`APP_S3_BUCKET` 指定另一組 namespace、資料庫與 bucket。namespace 必須已存在，並和 `kubeagent-sandbox` 一樣設定 PSS restricted 與 default-deny NetworkPolicy。
 - Coordinator 依未處理的 job 數，把 brain 的副本數調整在 1 到 2 之間（見 [configuration.md](configuration.md) 的 `brain_*`）。
-- 腳本透過 `scripts/py` 執行專案的 Python。若目前啟用的 venv 屬於另一份 checkout（例如 git worktree），請用 `PYTHON=<這份 checkout>/.venv/bin/python` 指定，否則 Secret 可能缺少 LLM 金鑰（腳本會警告）。
+- 腳本透過 `scripts/py` 執行專案的 Python；啟用中的 venv 若匯入的是另一份 checkout（例如 git worktree）的 kubeagent，會改用 `uv run`。缺少 LLM 金鑰時腳本會警告。
+- 部署腳本只接受設定了 Pod Security `restricted` 與 default-deny NetworkPolicy 的 sandbox namespace，並在套用後重新啟動三個 Deployment，讓更新的 Secret 生效。
 - 停止：`kubectl --context kind-kubeagent -n kubeagent-system scale deploy/kubeagent-coordinator deploy/kubeagent-brain deploy/kubeagent-api --replicas=0`。Coordinator 停止後，它的 sandbox Pod 會留在 namespace 中，下次啟動時的核對會刪除。
 
 ## 清理

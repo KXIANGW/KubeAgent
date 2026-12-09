@@ -6,7 +6,7 @@
 
 **KubeAgent: A Fault-Tolerant and Sandboxed Coding Agent Execution Platform on Kubernetes**
 
-這是虛擬化課程的 Kubernetes 系統專題，不是商業級 Coding Agent。自行以 Python 實現受 Google Agent Substrate 啟發的三項理念：Actor/Worker Lifecycle Separation、Stateful Suspend/Resume、Actor-level Compute Multiplexing；並實作 Sandbox Isolation 與 Application-level Fault Recovery。不要直接整合 Substrate Runtime、Controller 或複製其程式碼。
+這是虛擬化課程的 Kubernetes 系統專題，不是商業級 Coding Agent。自行以 Python 實現三項核心理念：Actor/Worker Lifecycle Separation、Stateful Suspend/Resume、Actor-level Compute Multiplexing；並實作 Sandbox Isolation 與 Application-level Fault Recovery。Runtime 與 Controller 皆自行實作，不整合或複製現成的 agent runtime。
 
 開發前閱讀：
 - [PROJECT_SPEC.md](docs/design/PROJECT_SPEC.md)：技術規格與系統設計（設計依據）。
@@ -19,7 +19,7 @@
 
 - 目標 Demo 日期：2026-12-10（Asia/Taipei；確切時段尚未提供）。建議 12/09 核心功能凍結，保留整合、量測、排練時間。以這個期限規劃，不承諾未驗證的完成時間。
 - 先完成端到端 MVP：P0/P1 環境 → P2 單 scheduler 的 Actor/Worker 分離與 FIFO → P3 基本 Python agent/tools → P4a 配對的 recovery point → P4b 60 秒 Suspend/Resume → P5a Pod failure recovery → P6a 單頁 UI（P3 後即可先做，不需等 P5a）→ P6b 真實隔離驗證 → P7 最小實驗與 Demo。先用固定 trace 打通，再接真實 LLM。每一主要方向仍須驗證、記錄、commit。
-- 核心 Demo 必須保留 Substrate 三理念、真實 gVisor 隔離、必要安全控制、Workflow+Workspace 一致性、Pod fault recovery 及最小 UI；不得為趕時間取消 fencing、ownership、archive validation 或假造結果。
+- 核心 Demo 必須保留上述三項理念、真實 gVisor 隔離、必要安全控制、Workflow+Workspace 一致性、Pod fault recovery 及最小 UI；不得為趕時間取消 fencing、ownership、archive validation 或假造結果。
 - 核心通過後優先補 Node Lease/active probe 與受控 docker pause/unpause 跨 Node recovery（仍為重要專題目標），再補 5/3 容量測試、細部故障注入、重複量測。並行 scheduler、多副本 HA、完整 controller restart 自動 reconcile、全套罕見故障矩陣及 optional 工具均延後。最小啟動核對、未知 Pod/slot fail closed 仍不可省略。
 - Timebox：P1 單一環境 blocker 初次專注診斷建議最多 90 分鐘；P4a exact checkpoint PoC 最多 60 分鐘（實際投入時間）。到限記錄原因與證據，切換核准備案或先完成獨立工作；不可一直重試、不可無聲更改技術、不可將 blocker 標成 PASS。若日期已近，優先穩定已驗證的 Demo，不新增次要功能。
 - 未完成的強化驗收標 DEFERRED / BLOCKED，與核心 MVP 狀態分開記錄；若真實 gVisor、配對 restore 或 live LLM 未通過，必須揭露缺項。runc 或 scripted trace 僅供開發及量測，不等同最終 gVisor 或真實 Agent Demo。
@@ -31,7 +31,7 @@
 - Actor 持有 Worker 時（Running 或 Idle）不重新進 Allocation Queue；首次執行、Resume、必要的 Recovery 才重新分配。每個 Actor 只處理一個任務／一個工具操作。
 - Idle timeout 固定預設 60 秒（部署參數可調）；從任務結束且無待執行請求時計算。等待 LLM 或測試仍是 Running。
 - 使用 LangChain + LangGraph + PostgreSQL；PostgreSQL 管理 Actor、FIFO Allocation Queue、workflow checkpoint 及 durable events；RustFS (S3-compatible) 保存 workspace archive。P4a 優先 PostgresSaver + exact checkpoint ID；60 分鐘 PoC 未通過可切換 SPEC 8.4 核准的 JSONB workflow state adapter，仍須配對 committed workspace，禁止只存 messages 或 latest recovery。不使用 Redis、Kafka、RabbitMQ。
-- 自製 Python Runtime Controller；不使用現成 Agent Substrate Runtime / Agent Sandbox Controller。gVisor 是目標 Sandbox；runc 是 baseline。先實測 kindnet NetworkPolicy，只有失敗才考慮 Calico。
+- 自製 Python Runtime Controller；不使用現成的 agent runtime 或 Agent Sandbox Controller。gVisor 是目標 Sandbox；runc 是 baseline。先實測 kindnet NetworkPolicy，只有失敗才考慮 Calico。
 - 僅 Python coding workload；單頁 Gradio + FastAPI，只含任務輸入、對話式 Agent 回覆、Tool Call Log、安全事件、Actor Status，以及使用者自己 workspace 的檔案面板（2026-12-07 使用者決定：列出、開啟、編輯、上傳、下載；寫入必須經由該 Actor 執行並提交 recovery point）。不要做 Settings、IDE、Dashboard。
 - 不保存 RAM、process、rootfs，不支援背景程序、持續 REPL 或 transparent migration。只恢復已提交的 workflow/workspace recovery point。
 - 每次跨 Actor 分配皆用乾淨 Pod；第一版不重用舊 Pod，也不預建 warm pool。使用受限的 Python 工具，不直接允許任意 shell 字串。

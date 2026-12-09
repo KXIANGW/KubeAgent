@@ -279,17 +279,21 @@ class CheckpointManager:
                 "WHERE rp.actor_id=%s AND rp.invalid_reason IS NULL "
                 "AND rp.rp_id <= COALESCE(a.current_recovery_point_id, 0) "
                 "ORDER BY rp.rp_id DESC LIMIT 5", (ctx.actor_id,)).fetchall()
+            pointer = conn.execute("SELECT current_recovery_point_id FROM actors "
+                                   "WHERE actor_id=%s", (ctx.actor_id,)).fetchone()
         for rp in candidates:
             try:
                 archive = self._load_archive(rp)
-            except (ArchiveRejected, ClientError, BotoCoreError) as exc:
-                reason = getattr(exc, "code", None) or type(exc).__name__
-                with self.db.tx() as conn:
-                    conn.execute("UPDATE recovery_points SET invalid_reason=%s WHERE rp_id=%s",
-                                 (str(reason)[:200], rp["rp_id"]))
-                    append_event(conn, "RECOVERY_POINT_INVALID", actor_id=ctx.actor_id,
-                                 epoch=ctx.epoch, payload={"rp_id": rp["rp_id"],
-                                                           "reason": str(exc)[:300]})
+            except (ClientError, BotoCoreError) as exc:
+                code = (getattr(exc, "response", None) or {}).get("Error", {}).get("Code")
+                if code not in ("NoSuchKey", "404"):
+                    # RustFS unreachable or failing: not evidence that the archive is bad.
+                    # Fail this restore (the allocation is retried) instead of discarding it.
+                    raise CheckpointFailed(f"workspace store unavailable: {exc}") from exc
+                self._invalidate(ctx, rp, code, exc)
+                continue
+            except ArchiveRejected as exc:
+                self._invalidate(ctx, rp, exc.code, exc)
                 continue
             restore_archive(ctx, archive)
             with self.db.tx() as conn:
@@ -307,13 +311,27 @@ class CheckpointManager:
                                  "files": archive.file_count,
                                  "restore_seconds": round(time.monotonic() - started, 3)})
             return
-        if candidates:
-            # Committed state existed but none could be validated: never silently reseed.
+        if candidates or (pointer and pointer["current_recovery_point_id"] is not None):
+            # Committed state existed but none could be validated (now or in an earlier
+            # attempt): never silently reseed under an existing workflow checkpoint.
             raise CheckpointFailed("no valid committed recovery point could be restored")
         restore_archive(ctx, self.seed)
         ctx.emit("WORKSPACE_RESTORED", {"source": "seed", "sha256": self.seed.sha256,
                                         "files": self.seed.file_count,
                                         "restore_seconds": round(time.monotonic() - started, 3)})
+
+    def _invalidate(self, ctx: TaskContext, rp: dict[str, Any], reason: Any,
+                    exc: Exception) -> None:
+        with self.db.tx() as conn:
+            actor = conn.execute("SELECT lease_epoch FROM actors WHERE actor_id=%s FOR UPDATE",
+                                 (ctx.actor_id,)).fetchone()
+            if actor is None or actor["lease_epoch"] != ctx.epoch:
+                raise StaleAssignment("epoch changed during restore")
+            conn.execute("UPDATE recovery_points SET invalid_reason=%s WHERE rp_id=%s",
+                         (str(reason or type(exc).__name__)[:200], rp["rp_id"]))
+            append_event(conn, "RECOVERY_POINT_INVALID", actor_id=ctx.actor_id,
+                         epoch=ctx.epoch, payload={"rp_id": rp["rp_id"],
+                                                   "reason": str(exc)[:300]})
 
     def _load_archive(self, rp: dict[str, Any]) -> CanonicalArchive:
         if rp["image_version"] != self.settings.sandbox_image:

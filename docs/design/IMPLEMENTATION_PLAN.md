@@ -147,7 +147,7 @@ P4、P5、P6 刻意分成各自可測的主要方向，以符合階段性 commit
 
 ## P4b — Actor Idle Suspend / Resume
 
-**Goal:** 完成 Substrate-inspired 三個核心理念，真正回收閒置 Sandbox。
+**Goal:** 完成三個核心理念，真正回收閒置 Sandbox。
 
 ### Implementation
 - Idle Monitor 使用 DB `idle_since`，預設 60s；只對任務完成且無 pending task 的 Actor 進行 Suspend。
@@ -264,7 +264,6 @@ P4、P5、P6 刻意分成各自可測的主要方向，以符合階段性 commit
 | T1 | Sandbox Pool：WARMING／STANDBY、備用下限、優先租用備用、提早回收、啟動核對 | FakeKube runtime tests：租用備用省去建立、上限計入所有狀態、`standby_min=0` 歸零、備用遺失／quarantine、提早回收；既有 regression 全過；kind 上量測租用備用的 resume 延遲 | `feat: add sandbox warm pool and early reclaim` |
 | T2 | 角色拆分：`brain_jobs` 表、大腦 worker（認領、續約、LISTEN/NOTIFY）、Coordinator 消化結果與租約到期恢復、`api／coordinator／brain／serve` 進入點 | runtime tests：兩個大腦並行不重複認領、大腦租約到期→fence＋新 Pod＋從 RP 接續、晚到結果被拒；既有 regression 全過；host 模式三個程序分開跑完一個任務 | `feat: split coordinator and agent brain over a job queue` |
 | T3 | 容器化部署：app image、三個 Deployment、ServiceAccount／RBAC、Secret 腳本、叢集內 DNS、大腦副本數調整 | 叢集內跑完 Demo 1–5 與 node pause；大腦 1→2→1；`kubectl auth can-i` 驗證權限邊界 | `feat: deploy coordinator, brain and api into the cluster` |
-| T4 | Sandbox 執行程式＋token＋NetworkPolicy 只放行大腦；大腦移除 `pods/exec` | P6b 安全測試改走新通道仍通過；sandbox 互連與對外仍被擋；token 錯誤或舊 epoch 被拒 | `feat: reach sandboxes through an authenticated executor` |
 
 ---
 

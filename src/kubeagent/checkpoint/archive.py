@@ -51,11 +51,12 @@ class CanonicalArchive:
 
 
 class _CountingReader(io.RawIOBase):
-    """Read-through wrapper enforcing the compressed-size limit."""
+    """Read-through wrapper enforcing a size limit (compressed or decompressed stream)."""
 
-    def __init__(self, inner: BinaryIO, limit: int) -> None:
+    def __init__(self, inner: BinaryIO, limit: int, code: str = "COMPRESSED_TOO_LARGE") -> None:
         self.inner = inner
         self.limit = limit
+        self.code = code
         self.count = 0
 
     def readable(self) -> bool:
@@ -67,7 +68,7 @@ class _CountingReader(io.RawIOBase):
             return 0
         self.count += len(data)
         if self.count > self.limit:
-            raise ArchiveRejected("COMPRESSED_TOO_LARGE", f">{self.limit} bytes")
+            raise ArchiveRejected(self.code, f">{self.limit} bytes")
         buffer[: len(data)] = data
         return len(data)
 
@@ -100,15 +101,21 @@ def canonicalize_archive(
     limits = limits or ArchiveLimits()
     stream: BinaryIO = io.BytesIO(source) if isinstance(source, bytes | bytearray) else source
     counted = io.BufferedReader(_CountingReader(stream, limits.max_compressed_bytes))
+    # Bound the whole decompressed stream, not only member data: tar headers (including
+    # PAX extended headers) are read by the parser before any member is inspected.
+    budget = limits.max_uncompressed_bytes + limits.max_members * 4096 + 1024**2
+    tar_stream = io.BufferedReader(_CountingReader(
+        gzip.GzipFile(fileobj=counted, mode="rb"), budget, "UNCOMPRESSED_TOO_LARGE"))
 
     out = io.BytesIO()
     files: dict[str, str] = {}
     dirs: set[str] = set()
+    implied: set[str] = set()  # ancestors of every entry seen so far
     total = 0
     members = 0
     try:
         with (
-            tarfile.open(fileobj=counted, mode="r|gz") as src,
+            tarfile.open(fileobj=tar_stream, mode="r|") as src,
             gzip.GzipFile(fileobj=out, mode="wb", mtime=0) as gz,
             tarfile.open(fileobj=gz, mode="w", format=tarfile.PAX_FORMAT) as dst,
         ):
@@ -129,10 +136,13 @@ def canonicalize_archive(
                     raise ArchiveRejected("BAD_PATH", "file entry for archive root")
                 if path in files or path in dirs:
                     raise ArchiveRejected("DUPLICATE_PATH", path)
+                if not member.isdir() and path in implied:  # a file where a directory was
+                    raise ArchiveRejected("PATH_CONFLICT", path)
                 parent = posixpath.dirname(path)
                 while parent:
                     if parent in files:
                         raise ArchiveRejected("PATH_CONFLICT", path)
+                    implied.add(parent)
                     parent = posixpath.dirname(parent)
 
                 info = tarfile.TarInfo(path)
@@ -160,6 +170,12 @@ def canonicalize_archive(
                 info.mode = 0o755 if member.mode & 0o100 else 0o644
                 dst.addfile(info, io.BytesIO(data))
                 files[path] = hashlib.sha256(data).hexdigest()
+            # Read to the end (within the budget) so gzip verifies its CRC/length trailer
+            # and a truncated or damaged tail is rejected; after the tar end marker only
+            # zero padding may follow.
+            while chunk := tar_stream.read(_CHUNK):
+                if chunk.strip(b"\0"):
+                    raise ArchiveRejected("CORRUPT_ARCHIVE", "data after the tar end marker")
     except ArchiveRejected:
         raise
     except (tarfile.TarError, EOFError, zlib.error, gzip.BadGzipFile, OSError) as exc:

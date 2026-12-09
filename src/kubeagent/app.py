@@ -29,7 +29,9 @@ from pathlib import Path
 from kubeagent.config import Settings, project_settings
 
 REPO = Path(__file__).resolve().parents[2]
-DEMO_USERS_FILE = REPO / ".local/secrets/demo-users.txt"
+# Overridable so a test run against its own database never rewrites the demo's passwords.
+DEMO_USERS_FILE = Path(os.environ.get("KUBEAGENT_DEMO_USERS_FILE",
+                                      REPO / ".local/secrets/demo-users.txt"))
 DEMO_USERS = [("user1", "Demo User 1"), ("user2", "Demo User 2"), ("user3", "Demo User 3"),
               ("user4", "Demo User 4"), ("user5", "Demo User 5")]
 
@@ -76,6 +78,26 @@ def init_users(settings: Settings, *, reset: bool = False) -> None:
         print("demo users already exist (use --reset to issue new passwords)")
 
 
+def coordinator_lock(settings: Settings, purpose: str = "coordinator"):
+    """Hold the database's single-coordinator lock for the life of this process.
+
+    Only one process may schedule, reconcile or reset a given database: a second
+    ``serve``/``coordinator`` (host or in-cluster) would otherwise delete the first one's
+    Pods and close its jobs at startup. The lock is a PostgreSQL session advisory lock
+    (scoped to the database), released when the returned connection or process ends.
+    """
+    import psycopg
+
+    conn = psycopg.connect(settings.database_url.get_secret_value(), autocommit=True)
+    if not conn.execute("SELECT pg_try_advisory_lock(hashtext('kubeagent-coordinator'))"
+                        ).fetchone()[0]:
+        conn.close()
+        raise SystemExit(f"{purpose}: another coordinator (`make serve`, `make coordinator` or "
+                         f"the kubeagent-coordinator Deployment) is using database "
+                         f"{settings.postgres_db}; stop it first")
+    return conn
+
+
 def server_running(host: str = "127.0.0.1", port: int = 8000) -> bool:
     import socket
 
@@ -100,6 +122,7 @@ def reset_demo(settings: Settings) -> None:
 
     if server_running():
         raise SystemExit("stop `make serve` first (something is listening on 127.0.0.1:8000)")
+    lock = coordinator_lock(settings, "reset-demo")  # no coordinator may run meanwhile
     kube = RealKube(settings)
     pods = kube.list_managed_pods()
     for pod in pods:
@@ -123,6 +146,7 @@ def reset_demo(settings: Settings) -> None:
             removed += 1
     print(f"deleted {removed} workspace archive(s) from bucket {store.bucket}")
     init_users(settings, reset=True)
+    lock.close()
 
 
 def build_runtime(settings: Settings):
@@ -135,6 +159,7 @@ def build_runtime(settings: Settings):
     from kubeagent.runtime.controller import RuntimeController
     from kubeagent.runtime.pods import RealKube
 
+    lock = coordinator_lock(settings, "serve")
     db = Database(settings.database_url.get_secret_value(), max_size=20)
     store = ObjectStore(settings)
     store.ensure_bucket()
@@ -142,6 +167,7 @@ def build_runtime(settings: Settings):
     runner = AgentRunner(model_factory(settings), recovery=mgr,
                          secrets=settings.secret_values())
     ctl = RuntimeController(settings, db, RealKube(settings), runner, mgr)
+    ctl.coordinator_lock = lock  # held for the life of the process
     ctl.bootstrap()
     with db.tx() as conn:
         users = conn.execute("SELECT count(*) AS n FROM users").fetchone()["n"]
@@ -188,6 +214,7 @@ def run_coordinator(settings: Settings) -> None:
     from kubeagent.runtime.pods import RealKube
 
     log = logging.getLogger("kubeagent.coordinator")
+    lock = coordinator_lock(settings)  # noqa: F841 - held for the life of the process
     db = Database(settings.database_url.get_secret_value(), max_size=20)
     kube = RealKube(settings, in_cluster=settings.kube_in_cluster)
     ctl = RuntimeController(settings, db, kube, None, embedded_brain=False)

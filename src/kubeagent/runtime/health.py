@@ -109,9 +109,11 @@ class NodeHealthMonitor:
         # recovery stops waiting for a deletion that cannot complete.
         if api_ok:
             with self.ctl.db.tx() as conn:
+                # Only slots fenced after a failure (on_sandbox_lost notes them so); a
+                # normal suspend also passes through RELEASING and is not evidence.
                 releasing = conn.execute(
                     "SELECT DISTINCT node_name FROM worker_slots WHERE state='RELEASING' "
-                    "AND node_name IS NOT NULL").fetchall()
+                    "AND note LIKE 'fenced:%%' AND node_name IS NOT NULL").fetchall()
             for row in releasing:
                 node, age = row["node_name"], lease_age.get(row["node_name"])
                 if age is not None and age > stale and node not in self.failed_nodes:

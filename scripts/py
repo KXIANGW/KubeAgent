@@ -1,16 +1,29 @@
 #!/usr/bin/env bash
 # Run the project's Python. Order: $PYTHON (e.g. PYTHON=python3.12), else the active
-# venv/conda environment if kubeagent is installed in it, else `uv run python`, else python3.
+# venv/conda environment, else this checkout's .venv, else `uv run python`, else python3.
+# An interpreter is used only if it imports kubeagent from this checkout: another checkout
+# or worktree would run different code with that checkout's settings.
 set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 if [[ -n "${PYTHON:-}" ]]; then
   # shellcheck disable=SC2086  # allow e.g. PYTHON="uv run python"
   exec ${PYTHON} "$@"
 fi
-if [[ -n "${VIRTUAL_ENV:-}${CONDA_PREFIX:-}" ]] && python -c "import kubeagent" 2>/dev/null; then
+ours() {
+  [[ "$("$1" -c 'import kubeagent, pathlib; print(pathlib.Path(kubeagent.__file__).resolve().parents[2])' \
+      2>/dev/null)" == "${REPO_ROOT}" ]]
+}
+if [[ -n "${VIRTUAL_ENV:-}${CONDA_PREFIX:-}" ]] && command -v python >/dev/null && ours python; then
   exec python "$@"
 fi
-if command -v uv >/dev/null 2>&1; then
-  exec uv run --quiet --project "${REPO_ROOT}" python "$@"
+if [[ -x "${REPO_ROOT}/.venv/bin/python" ]] && ours "${REPO_ROOT}/.venv/bin/python"; then
+  exec "${REPO_ROOT}/.venv/bin/python" "$@"
 fi
-exec python3 "$@"
+if command -v uv >/dev/null 2>&1; then
+  exec env -u VIRTUAL_ENV uv run --quiet --project "${REPO_ROOT}" python "$@"
+fi
+if ours python3; then
+  exec python3 "$@"
+fi
+echo "scripts/py: no Python environment with this checkout's kubeagent; run 'uv sync'" >&2
+exit 1

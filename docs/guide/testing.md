@@ -9,7 +9,9 @@
 | `tests/api` | PostgreSQL | REST API、登入、權限 |
 | `tests/integration` | kind cluster + storage | 真實 gVisor sandbox：P1–P6 各階段驗收、5 Actor / 3 slot 容量、node pause |
 
-PostgreSQL 或 cluster 不存在時，相關測試會自動 skip。每個測試使用獨立的臨時 database 與 bucket，結束後刪除，不會影響 demo 資料。
+PostgreSQL 或 cluster 不存在時，相關測試會自動 skip。每個測試使用獨立的臨時 database 與 bucket，結束後刪除，不會影響 demo 的資料庫與 workspace。
+
+注意：integration tests 與 demo 共用 sandbox namespace `kubeagent-sandbox`，而每個測試啟動時的核對會刪除該 namespace 中它不認得的 Pod。**`make serve` 或叢集內的角色正在使用這個 namespace 時，不要執行 integration tests。**主機模式與叢集內三個角色的完整驗證改用 `experiments/roles_host_check.py`，它使用自己的 namespace、database 與 bucket，並拒絕指向 demo 的設定。
 
 測試一律使用固定腳本的 agent，不會呼叫 live LLM，也不需要 API key。
 

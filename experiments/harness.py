@@ -32,7 +32,9 @@ from kubeagent.runtime.pods import RealKube
 REPO = Path(__file__).resolve().parents[1]
 RESULTS = REPO / "experiments/results"
 CONTEXT = "kind-kubeagent"
-SANDBOX_NS = "kubeagent-sandbox"
+# The configured sandbox namespace (the demo's by default): do not run experiments while
+# the demo is up, the startup reconcile deletes Pods it does not know there.
+SANDBOX_NS = project_settings().sandbox_namespace
 
 
 def base_settings(**overrides: Any) -> Settings:
@@ -78,13 +80,16 @@ def stack(users: int = 3, *, recovery: bool = True, **overrides: Any):
         try:
             yield ctl, mgr
         finally:
-            ctl.stop()
-            for actor in ctl.snapshot()["actors"]:
+            for actor in ctl.snapshot()["actors"]:  # suspend needs the running controller
                 if actor["status"] == "IDLE":
                     ctl.suspend_actor(actor["actor_id"])
-            leftover = [a["pod_name"] for a in ctl.snapshot()["actors"] if a["pod_name"]]
-            for pod in leftover:
-                kubectl("-n", SANDBOX_NS, "delete", "pod", pod, "--ignore-not-found")
+            ctl.stop()
+            snap = ctl.snapshot()
+            leftover = {p for p in [a["pod_name"] for a in snap["actors"]]
+                        + [s["pod_name"] for s in snap["slots"]] if p}  # incl. standby Pods
+            for pod in sorted(leftover):
+                kubectl("-n", settings.sandbox_namespace, "delete", "pod", pod,
+                        "--ignore-not-found")
             mgr.close()
             db.close()
             for obj in store.client.list_objects_v2(Bucket=store.bucket).get("Contents", []):

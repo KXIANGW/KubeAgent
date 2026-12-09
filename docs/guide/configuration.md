@@ -53,7 +53,7 @@ llm:
 | `llm.max_tokens` | 4096 | 每次 LLM 呼叫的輸出上限 |
 | `llm.timeout_seconds` | 120 | 單次呼叫的 timeout |
 | `llm.max_retries` | 5（程式預設 2） | 遇到 429 或 503 時的總嘗試次數，間隔指數增加 |
-| `llm.requests_per_minute` | 10 | 所有 Actor 合計的每分鐘請求上限，0 代表不限 |
+| `llm.requests_per_minute` | 10 | 每個 brain 程序的每分鐘請求上限（該程序內所有 Actor 合計），0 代表不限。叢集內 brain 擴到 2 個副本時，合計上限會變成兩倍 |
 | `llm.scripted_traces` | true | 開頭為 `[trace:<name>]` 的 prompt 改用固定腳本 |
 | `agent.max_steps` | 16 | 每個任務的 LLM 步數上限，不能小於最長的固定腳本（14 步） |
 | `agent.system_prompt_file` | config/prompts/system.md | system prompt 檔案，相對路徑以 repo 根目錄為準 |

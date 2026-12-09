@@ -148,7 +148,7 @@ class SandboxTools:
 
     def quiesce(self) -> int:
         """Kill leftover processes; raise SandboxLost if cleanup cannot be confirmed."""
-        res = self.ctx.exec(["python3", "-c", REAP_SCRIPT], timeout=15)
+        res = self.ctx.exec(["python3", "-I", "-c", REAP_SCRIPT], timeout=15)
         if res.exit_code != 0:
             raise SandboxLost(f"cannot confirm sandbox processes stopped: "
                               f"{_text(res.stderr) or res.transport_error}")
@@ -238,7 +238,7 @@ class SandboxTools:
     def list_files(self, result: ToolResult, started: float, path: str = ".") -> ToolResult:
         rel = validate_path(path, allow_root=True)
         result.rule = "list"
-        res = self._exec(["python3", "-c", LIST_SCRIPT, rel])
+        res = self._exec(["python3", "-I", "-c", LIST_SCRIPT, rel])
         result = self._finish(result, res, started)
         if result.status == "SUCCESS":
             try:
@@ -254,7 +254,7 @@ class SandboxTools:
     def read_file(self, result: ToolResult, started: float, path: str) -> ToolResult:
         rel = validate_path(path)
         result.rule = "read"
-        res = self._exec(["python3", "-c", READ_SCRIPT, rel, str(MAX_READ_BYTES)],
+        res = self._exec(["python3", "-I", "-c", READ_SCRIPT, rel, str(MAX_READ_BYTES)],
                          max_stdout=MAX_READ_BYTES)
         result = self._finish(result, res, started)
         if result.status == "SUCCESS":
@@ -271,7 +271,8 @@ class SandboxTools:
         if len(data) > MAX_WRITE_BYTES:
             raise PolicyDenied(f"content exceeds {MAX_WRITE_BYTES} bytes")
         result.rule = "write"
-        res = self._exec(["python3", "-c", WRITE_SCRIPT, rel, str(MAX_WRITE_BYTES)], stdin=data)
+        res = self._exec(["python3", "-I", "-c", WRITE_SCRIPT, rel, str(MAX_WRITE_BYTES)],
+                         stdin=data)
         result = self._finish(result, res, started)
         if not result.output:
             result.output = (f"wrote {len(data)} bytes to {rel}" if result.status == "SUCCESS"
@@ -295,7 +296,8 @@ class SandboxTools:
         except PolicyDenied as exc:
             return self._denied(result, exc.reason, started)
         result.args["path"] = rel
-        res = self._exec(["python3", "-c", WRITE_SCRIPT, rel, str(MAX_WRITE_BYTES)], stdin=data)
+        res = self._exec(["python3", "-I", "-c", WRITE_SCRIPT, rel, str(MAX_WRITE_BYTES)],
+                         stdin=data)
         result = self._finish(result, res, started)
         result.output = (f"wrote {len(data)} bytes to {rel}" if result.status == "SUCCESS"
                          else self._combined(result))

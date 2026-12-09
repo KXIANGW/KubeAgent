@@ -14,10 +14,10 @@ Controller 可先維持少量已 Ready、從未分配給 Actor 的 gVisor Pod。
 
 ## 方案二　常駐 Worker＋獨立 Actor sandbox
 
-保留常駐 Worker Pod 作為執行宿主。Actor 取得容量後，由 Worker 建立該次分配專用的 gVisor sandbox 與可寫工作區，再還原 workspace。Actor 在 Running 和 Idle 時持有使用權。Suspend 時驗證已提交的 recovery point，銷毀該 Actor 的 sandbox 並確認停止後釋放使用權。Worker Pod 繼續常駐，下一位 Actor 取得的是另一個獨立 sandbox。Workflow 仍由可信 Runner 接續。[Agent Substrate 架構參考](https://ate.dev/docs/concepts/architecture/)
+保留常駐 Worker Pod 作為執行宿主。Actor 取得容量後，由 Worker 建立該次分配專用的 gVisor sandbox 與可寫工作區，再還原 workspace。Actor 在 Running 和 Idle 時持有使用權。Suspend 時驗證已提交的 recovery point，銷毀該 Actor 的 sandbox 並確認停止後釋放使用權。Worker Pod 繼續常駐，下一位 Actor 取得的是另一個獨立 sandbox。Workflow 仍由可信 Runner 接續。
 
-- Worker 有可用容量時，Actor 的首次分配與 Resume 可以**省去建立 Kubernetes Pod 的等待**。如果一個 Worker 可承載多個獨立 sandbox，則有機會在大量 Actor 頻繁切換時降低 Pod 數量和啟動負擔。[Substrate Worker 容量](https://ate.dev/docs/reference/api-guide/#worker-capacity-spectemplateresources)
-- **需建立管理個別 sandbox 的執行層**，並驗證 kind 上的 gVisor、檔案與網路隔離、每個 sandbox 的資源限制及最小權限。Pod UID 識別宿主，分配還須有獨立 sandbox 身分、assignment 與 epoch。Worker 或 Node 故障可能同時影響多個 Actor，且停止狀態未確認時須保留相關容量。[Substrate Worker 故障與驅逐](https://ate.dev/docs/reference/api-guide/#eviction)
+- Worker 有可用容量時，Actor 的首次分配與 Resume 可以**省去建立 Kubernetes Pod 的等待**。如果一個 Worker 可承載多個獨立 sandbox，則有機會在大量 Actor 頻繁切換時降低 Pod 數量和啟動負擔。
+- **需建立管理個別 sandbox 的執行層**，並驗證 kind 上的 gVisor、檔案與網路隔離、每個 sandbox 的資源限制及最小權限。Pod UID 識別宿主，分配還須有獨立 sandbox 身分、assignment 與 epoch。Worker 或 Node 故障可能同時影響多個 Actor，且停止狀態未確認時須保留相關容量。
 - 當實測顯示 **Kubernetes Pod 建立量限制喚醒吞吐**，或暫態 sandbox 的數量已成為節點容量瓶頸，再評估此架構。先驗證同一 Worker 依序服務兩個 Actor 時具備獨立隔離，通過後才驗證同 Worker 並行、資源競爭與故障恢復。此方案沿用自製 Runtime Controller 與應用層 recovery point。[專案技術規格](PROJECT_SPEC.md#1-目標與非目標)
 
 ## 採納時的比較與驗收

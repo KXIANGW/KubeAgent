@@ -157,7 +157,9 @@ def create_app(service: KubeAgentService, *, with_ui: bool = True,
 
         from kubeagent.ui.page import build_page
 
-        app = gr.mount_gradio_app(app, build_page(service), path="/ui")
+        # Reject oversized uploads while they are received (before the page's own checks).
+        app = gr.mount_gradio_app(app, build_page(service), path="/ui",
+                                  max_file_size=MAX_WRITE_BYTES)
 
         @app.get("/", include_in_schema=False)
         def root() -> RedirectResponse:

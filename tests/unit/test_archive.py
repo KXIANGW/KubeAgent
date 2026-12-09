@@ -90,6 +90,7 @@ def test_empty_archive():
         ([({"name": "fifo", "type": tarfile.FIFOTYPE}, None)], "SPECIAL_FILE_NOT_ALLOWED"),
         ([reg("a.txt"), reg("./a.txt")], "DUPLICATE_PATH"),
         ([reg("a"), reg("a/b")], "PATH_CONFLICT"),
+        ([reg("a/b"), reg("a")], "PATH_CONFLICT"),  # child first, then a file as parent
         ([directory("d"), reg("d")], "DUPLICATE_PATH"),
         ([reg("bad\\name")], "BAD_PATH"),
         ([reg("/".join(["d"] * 40) + "/f")], "PATH_TOO_DEEP"),
@@ -130,3 +131,32 @@ def test_truncated_stream_rejected():
     blob = make_tar([reg("a", b"y" * 50_000)], compress=False)
     truncated = gzip.compress(blob[: len(blob) // 2])
     assert code_of(truncated) == "CORRUPT_ARCHIVE"
+
+
+def test_huge_pax_header_is_bounded():
+    """Tar headers count against the decompressed budget, not only member data."""
+    raw = io.BytesIO()
+    with tarfile.open(fileobj=raw, mode="w", format=tarfile.PAX_FORMAT) as tar:
+        info = tarfile.TarInfo("a")
+        info.pax_headers = {"comment": "x" * 3_000_000}
+        info.size = 1
+        tar.addfile(info, io.BytesIO(b"y"))
+    blob = gzip.compress(raw.getvalue())
+    assert len(blob) < 50_000
+    limits = ArchiveLimits(max_uncompressed_bytes=100_000, max_members=10)
+    assert code_of(blob, limits) == "UNCOMPRESSED_TOO_LARGE"
+
+
+@pytest.mark.parametrize("damage", ["crc", "cut_trailer", "data_after_end"])
+def test_damaged_tail_rejected(damage):
+    """The tar end marker is not the end: gzip's CRC/length trailer is verified too."""
+    good = make_tar([reg("a.py", b"print(1)\n")])
+    if damage == "crc":
+        blob = good[:-8] + bytes(b ^ 0xFF for b in good[-8:-4]) + good[-4:]
+    elif damage == "cut_trailer":
+        blob = good[:-4]
+    else:
+        raw = make_tar([reg("a.py", b"print(1)\n")], compress=False)
+        blob = gzip.compress(raw + b"hidden" + b"\0" * 506)
+    assert code_of(blob) == "CORRUPT_ARCHIVE"
+    assert canonicalize_archive(good).file_count == 1

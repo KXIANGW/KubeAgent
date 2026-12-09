@@ -82,8 +82,8 @@ class FakeSandbox:
                     if member.isfile():
                         self.files[member.name] = tar.extractfile(member).read()
             return ok()
-        if argv[:2] == ["python3", "-c"]:
-            if "os.listdir('/workspace')" in argv[2]:  # empty check
+        if argv[:3] == ["python3", "-I", "-c"]:
+            if "os.listdir('/workspace')" in argv[3]:  # empty check
                 return ok() if not self.files else ExecResult(1, b"", b"", False, False,
                                                               False, False, 0.0)
             return ok(b"0")  # reaper: nothing left running

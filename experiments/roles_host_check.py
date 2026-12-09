@@ -31,6 +31,7 @@ import sys
 import time
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 import psycopg
@@ -46,9 +47,10 @@ IDLE = os.environ.get("CHECK_IDLE_SECONDS", "20")
 LOGS = Path(os.environ.get("CHECK_LOG_DIR", REPO / ".local/roles-check"))
 BASE = f"http://127.0.0.1:{PORT}"
 KCTL = ["kubectl", "--context", "kind-kubeagent", "-n", NS]
+USERS_FILE = LOGS / "users.txt"  # never the demo's .local/secrets/demo-users.txt
 ENV = {**os.environ, "KUBEAGENT_SANDBOX_NAMESPACE": NS, "KUBEAGENT_POSTGRES_DB": DB,
        "KUBEAGENT_S3_BUCKET": BUCKET, "KUBEAGENT_IDLE_TIMEOUT_SECONDS": IDLE,
-       "GRADIO_ANALYTICS_ENABLED": "False"}
+       "KUBEAGENT_DEMO_USERS_FILE": str(USERS_FILE), "GRADIO_ANALYTICS_ENABLED": "False"}
 RESULTS: list[tuple[str, bool, str]] = []
 
 
@@ -106,6 +108,12 @@ class ClusterRoles:
     def __init__(self) -> None:
         LOGS.mkdir(parents=True, exist_ok=True)
         self.forward: subprocess.Popen[bytes] | None = None
+        out = subprocess.run([*SYSTEM, "get", "configmap", "kubeagent-env", "-o",
+                              "jsonpath={.data.KUBEAGENT_SANDBOX_NAMESPACE} "
+                              "{.data.KUBEAGENT_POSTGRES_DB} {.data.KUBEAGENT_S3_BUCKET}"],
+                             capture_output=True, text=True, check=True).stdout.split()
+        if out != [NS, DB, BUCKET]:  # the Deployments must use this check's resources
+            raise SystemExit(f"kubeagent-system is deployed for {out}, not {[NS, DB, BUCKET]}")
 
     @staticmethod
     def scale(deploy: str, replicas: int) -> None:
@@ -234,6 +242,38 @@ def wait_tool(user: User, task_id: str, tool: str, timeout: float = 120) -> None
          what=f"{tool} in {task_id}")
 
 
+def refuse_demo_targets() -> None:
+    """This check deletes every Pod in NS and recreates DB: never the demo's own."""
+    demo = project_settings()
+    if NS == demo.sandbox_namespace or DB == demo.postgres_db or BUCKET == demo.s3_bucket:
+        raise SystemExit(f"refusing to run against the demo namespace/database/bucket "
+                         f"({demo.sandbox_namespace}, {demo.postgres_db}, {demo.s3_bucket})")
+    if not NS.startswith("kubeagent-sandbox-"):
+        raise SystemExit(f"test namespace must be named kubeagent-sandbox-<suffix>, not {NS}")
+    # KUBEAGENT_DATABASE_URL (environment or .env) wins over KUBEAGENT_POSTGRES_DB: check
+    # the database the role processes will really use.
+    used = project_settings(postgres_db=DB).database_url
+    if used is None or urlsplit(used.get_secret_value()).path.lstrip("/") != DB:
+        raise SystemExit(f"the configured database URL does not point at {DB}; "
+                         "unset KUBEAGENT_DATABASE_URL")
+    labels = subprocess.run(["kubectl", "--context", "kind-kubeagent", "get", "namespace", NS,
+                             "-o", "jsonpath={.metadata.labels}"], capture_output=True,
+                            text=True, check=True).stdout
+    if '"pod-security.kubernetes.io/enforce":"restricted"' not in labels:
+        raise SystemExit(f"namespace {NS} must enforce Pod Security 'restricted'")
+
+
+def project_worker(node: str) -> str:
+    """Docker container of a verified worker node of the project kind cluster."""
+    out = subprocess.run(["docker", "inspect", "-f",
+                          '{{index .Config.Labels "io.x-k8s.kind.cluster"}} '
+                          '{{index .Config.Labels "io.x-k8s.kind.role"}}', node],
+                         capture_output=True, text=True, check=True).stdout.split()
+    if out != ["kubeagent", "worker"]:
+        raise SystemExit(f"{node} is not a worker of the kubeagent kind cluster: {out}")
+    return node
+
+
 def prepare(admin_url: str) -> dict[str, str]:
     subprocess.run([*KCTL, "delete", "pods", "--all", "--wait=true", "--timeout=120s"],
                    check=True, capture_output=True)
@@ -243,7 +283,7 @@ def prepare(admin_url: str) -> dict[str, str]:
     out = subprocess.run([sys.executable, "-m", "kubeagent.app", "init-users", "--reset"],
                          cwd=REPO, env=ENV, capture_output=True, text=True, check=True)
     print(out.stdout.strip())
-    lines = (REPO / ".local/secrets/demo-users.txt").read_text().split()
+    lines = USERS_FILE.read_text().split()
     return dict(zip(lines[::2], lines[1::2], strict=True))
 
 
@@ -253,6 +293,7 @@ def main() -> int:
     parser.add_argument("--live", action="store_true")
     parser.add_argument("--cluster", action="store_true")
     args = parser.parse_args()
+    refuse_demo_targets()
     admin_url = project_settings().database_url.get_secret_value()
     roles: Roles | ClusterRoles = ClusterRoles() if args.cluster else Roles()
     if args.cluster:
@@ -319,6 +360,9 @@ def main() -> int:
         check("demo4: probe task finished", r["status"] in ("SUCCEEDED", "FAILED"), str(tools))
         check("demo4: dangerous command POLICY_DENIED",
               any(s == "POLICY_DENIED" for _, s in tools))
+        # The probe results themselves are verified by tests/integration/test_p6b_security.py.
+        check("demo4: isolation probes ran in the sandbox",
+              any(s != "POLICY_DENIED" for _, s in tools), str(tools))
 
         # 5 sandbox Pod deleted mid-task
         t = u1.submit("[trace:slow-bugfix] fix and benchmark")["task_id"]
@@ -370,7 +414,7 @@ def main() -> int:
                  what="others suspended")
             t = u1.submit("[trace:slow-bugfix] node pause")["task_id"]
             wait_tool(u1, t, "write_file")
-            paused = u1.me()["node_name"]
+            paused = project_worker(u1.me()["node_name"])
             subprocess.run(["docker", "pause", paused], check=True)
             started = time.monotonic()
             r = u1.done(t, timeout=240)
@@ -389,7 +433,8 @@ def main() -> int:
                           "sure all tests pass.")["task_id"]
             r = u3.done(t, timeout=600)
             model = [e["payload"] for e in u3.events(t) if e["type"] == "AGENT_MODEL"]
-            check("live: LLM bug fix", r["status"] == "SUCCEEDED"
+            check("live: LLM bug fix", r["status"] == "SUCCEEDED" and bool(model)
+                  and model[0].get("provider") != "scripted"
                   and u3.tools(t)[-1] == ("run_tests", "SUCCESS"), f"{model[:1]} "
                   f"{r.get('error') or ''}")
         if args.cluster:  # two long tasks at once: one job per brain replica
