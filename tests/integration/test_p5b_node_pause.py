@@ -64,9 +64,9 @@ def stack(pg_url):
     ctl.create_actor("user1", "User 1", "x")
     ctl.start()
     yield ctl, settings
-    ctl.stop()
-    if ctl.actor_for_user("user1")["status"] == "IDLE":
+    if ctl.actor_for_user("user1")["status"] == "IDLE":  # needs the running controller
         ctl.suspend_actor("actor-user1")
+    ctl.stop()
     mgr.close()
     db.close()
     for obj in store.client.list_objects_v2(Bucket=store.bucket).get("Contents", []):

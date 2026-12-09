@@ -40,11 +40,13 @@ def stack(pg_url):
     ctl.create_actor("user1", "User 1", "x")
     ctl.create_actor("user2", "User 2", "x")
     yield ctl, mgr, store, kube
-    ctl.stop()
+    # Suspend while the controller runs (the checkpoint is a brain job), so no Pod is
+    # left in the shared sandbox namespace; then stop.
     for user in ("user1", "user2"):
         actor = ctl.actor_for_user(user)
         if actor["status"] == "IDLE":
             ctl.suspend_actor(actor["actor_id"])
+    ctl.stop()
     mgr.close()
     db.close()
     objects = store.client.list_objects_v2(Bucket=store.bucket).get("Contents", [])

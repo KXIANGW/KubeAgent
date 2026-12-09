@@ -32,11 +32,11 @@ def controller(pg_url):
     ctl.create_actor("user2", "User 2", "x")
     ctl.start()
     yield ctl
-    ctl.stop()
-    for user in ("user1", "user2"):
+    for user in ("user1", "user2"):  # suspend needs the running controller
         actor = ctl.actor_for_user(user)
         if actor["status"] == "IDLE":
             ctl.suspend_actor(actor["actor_id"])
+    ctl.stop()
     db.close()
 
 

@@ -69,9 +69,9 @@ def test_three_actors_two_slots_on_kind(pg_url):
         assert max_pods <= 2
         print(f"3 actors / 2 slots completed in {time.monotonic() - t0:.1f}s")
     finally:
-        ctl.stop()
-        for a in ("actor-user2", "actor-user3"):
+        for a in ("actor-user2", "actor-user3"):  # suspend needs the running controller
             ctl.suspend_actor(a)
+        ctl.stop()
         for name in [p["metadata"]["name"] for p in sandbox_pods()]:
             kube.delete_pod(name, None)
         db.close()

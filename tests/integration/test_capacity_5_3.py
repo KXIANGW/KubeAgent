@@ -69,10 +69,10 @@ def test_five_actors_three_slots(pg_url):
     finally:
         stop.set()
         sampler.join()
-        ctl.stop()
-        for a in ctl.snapshot()["actors"]:
+        for a in ctl.snapshot()["actors"]:  # suspend needs the running controller
             if a["status"] == "IDLE":
                 ctl.suspend_actor(a["actor_id"])
+        ctl.stop()
         mgr.close()
         db.close()
         for obj in store.client.list_objects_v2(Bucket=store.bucket).get("Contents", []):

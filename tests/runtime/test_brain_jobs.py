@@ -231,3 +231,21 @@ def test_coordinator_restart_closes_claimed_jobs_and_recovers(env, pg_url):
     finally:
         restarted.stop()
         restarted.db.close()
+
+
+def test_suspend_after_stop_is_refused_and_leaves_the_actor_untouched(env):
+    """A stopped controller cannot await the checkpoint job: suspend must not half-run
+    (CHECKPOINTING with a live Pod and an orphan job); suspend first, then stop."""
+    make, _ = env
+    ctl = make(actors=1)
+    ctl.start()
+    task = ctl.submit_task("user1", "t")["task_id"]
+    wait_for(lambda: ctl.get_task(task)["status"] == "SUCCEEDED")
+    wait_for(lambda: ctl.actor_for_user("user1")["status"] == "IDLE")
+    pod = ctl.actor_for_user("user1")["pod_name"]
+    ctl.stop()
+    assert ctl.suspend_actor("actor-user1") is False
+    actor = ctl.actor_for_user("user1")
+    assert actor["status"] == "IDLE" and actor["pod_name"] == pod
+    assert ctl.kube.get_pod(pod) is not None  # kept for the next startup reconcile
+    assert not [j for j in jobs(ctl) if j["kind"] == "checkpoint"]

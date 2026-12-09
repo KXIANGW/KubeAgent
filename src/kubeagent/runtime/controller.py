@@ -1168,8 +1168,13 @@ class RuntimeController:
                       idle_since: datetime | None = None) -> bool:
         """IDLE -> CHECKPOINTING -> SUSPENDED; deletes the Pod and frees the slot.
 
-        Returns False if the actor is not idle (e.g. a new task won the race).
+        Returns False if the actor is not idle (e.g. a new task won the race), or if the
+        controller is stopped: the checkpoint job would never be awaited, so the Actor is
+        left untouched (IDLE, Pod kept) for the next startup reconcile.
         """
+        if self._stop.is_set():
+            log.warning("suspend of %s refused: controller stopped", actor_id)
+            return False
         with self.db.tx() as conn:
             actor = self._lock_actor(conn, actor_id)
             active = conn.execute(
