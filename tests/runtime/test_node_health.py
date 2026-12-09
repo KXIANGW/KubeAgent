@@ -77,8 +77,12 @@ def test_paused_node_is_confirmed_and_actor_moves_to_healthy_node(make):
     slots = {s["slot_id"]: s for s in ctl.snapshot()["slots"]}
     held = [s for s in slots.values() if s["state"] == "QUARANTINED"]
     assert len(held) == 1 and held[0]["pod_name"] == old["pod_name"]  # old Pod not confirmed
+    # The fenced run still waits on the same gate; release once the new run waits too.
+    wait_for(lambda: [c.epoch for c in ctl.runner.contexts] == [old["lease_epoch"],
+                                                                new["lease_epoch"]])
     ctl.runner.release("actor-user1")
-    wait_for(lambda: ctl.get_task(task)["status"] == "SUCCEEDED", timeout=10)
+    wait_for(lambda: ctl.get_task(task)["status"] == "SUCCEEDED"
+             or ctl.runner.release("actor-user1"), timeout=10)
     # Node comes back: deletion completes, quarantine clears, node is re-admitted.
     ctl.kube.unpause_node(old["node_name"])
     wait_for(lambda: all(s["state"] != "QUARANTINED" for s in ctl.snapshot()["slots"]),

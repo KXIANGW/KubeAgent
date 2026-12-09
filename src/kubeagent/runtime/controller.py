@@ -9,6 +9,12 @@ Design rules (PROJECT_SPEC sections 5, 6, 9):
 - A slot is released only after its Pod is confirmed absent; otherwise it is
   QUARANTINED and keeps counting against capacity until a later check confirms cleanup.
 - An Actor that holds a worker (RUNNING / IDLE) never re-enters the allocation queue.
+- Brain work (restore, run a task, checkpoint before suspend) is a ``brain_jobs`` row
+  executed by an Agent brain (PROJECT_SPEC 15.3). The brain only reports an outcome; every
+  Actor/slot transition and every Kubernetes call stays here. ``restore`` and
+  ``checkpoint`` are awaited by the thread that created them; ``run_task`` results are
+  applied by ``jobs_tick``. A brain lease that expires is treated as an untrustworthy
+  sandbox: fence and recover on a new Pod, never re-run on the same Pod.
 """
 
 from __future__ import annotations
@@ -56,8 +62,6 @@ from kubeagent.runtime.pods import (
 )
 from kubeagent.runtime.runner import (
     NoopLifecycle,
-    SandboxLost,
-    StaleAssignment,
     TaskContext,
     TaskOutcome,
     TaskRunner,
@@ -129,6 +133,7 @@ class RuntimeController:
         max_allocation_attempts: int = 3,
         delete_confirm_timeout: float = 60.0,
         loop_interval: float = 0.2,
+        embedded_brain: bool = True,
     ) -> None:
         self.settings = settings
         self.db = db
@@ -158,6 +163,36 @@ class RuntimeController:
 
         self.health = NodeHealthMonitor(self)
         self.tick_hooks: list[Any] = []  # extra periodic work (idle monitor, failure detector)
+        # In-process brain for `serve` and tests; `coordinator` runs without one and the
+        # jobs are executed by separate brain processes.
+        self.brain: Any = None
+        if embedded_brain and runner is not None:
+            from kubeagent.brain.worker import BrainWorker
+
+            self.brain = BrainWorker(settings, db, runner, self.lifecycle,
+                                     worker_id=f"embedded-{uuid.uuid4().hex[:8]}")
+
+    # The embedded brain executes with whatever runner/lifecycle the controller holds
+    # (tests and `serve` may swap them after construction).
+    @property
+    def runner(self) -> TaskRunner:
+        return self._runner
+
+    @runner.setter
+    def runner(self, value: TaskRunner) -> None:
+        self._runner = value
+        if getattr(self, "brain", None) is not None:
+            self.brain.runner = value
+
+    @property
+    def lifecycle(self) -> WorkspaceLifecycle:
+        return self._lifecycle
+
+    @lifecycle.setter
+    def lifecycle(self, value: WorkspaceLifecycle) -> None:
+        self._lifecycle = value
+        if getattr(self, "brain", None) is not None:
+            self.brain.lifecycle = value
 
     # ------------------------------------------------------------------ bootstrap
 
@@ -328,7 +363,8 @@ class RuntimeController:
                     "attempt, started_at) VALUES (%s,%s,%s,%s,%s,'RUNNING',1,clock_timestamp())",
                     (task_id, actor_id, prompt, kind, data))
                 self._set_status(conn, actor, A.RUNNING, "new task on idle worker")
-                dispatch = (actor_id, task_id, actor["lease_epoch"])
+                dispatch = self._insert_job(conn, actor_id, task_id, actor["lease_epoch"],
+                                            "run_task")
                 mode = "direct"
             else:
                 conn.execute(
@@ -345,7 +381,7 @@ class RuntimeController:
             append_event(conn, "TASK_ACCEPTED", actor_id=actor_id, task_id=task_id,
                          epoch=actor["lease_epoch"], payload={"mode": mode, "kind": kind})
         if dispatch:
-            self._submit_job(dispatch[0], self._run_task, *dispatch)
+            self._kick(dispatch)
         self._wake.set()
         return {"task_id": task_id, "actor_id": actor_id, "mode": mode}
 
@@ -416,10 +452,14 @@ class RuntimeController:
                 name="kubeagent-pod-watch", daemon=True)
             self._watch_thread.start()
             self.health.start(self._stop)
+        if self.brain is not None and not self.brain.running:
+            self.brain.start(self._stop)
 
     def stop(self, wait: bool = True) -> None:
         self._stop.set()
         self._wake.set()
+        if self.brain is not None and self.brain.running:
+            self.brain.stop(grace_seconds=5.0 if wait else 0.0)
         if self._thread and wait:
             self._thread.join(timeout=10)
         self.executor.shutdown(wait=wait, cancel_futures=not wait)
@@ -434,6 +474,7 @@ class RuntimeController:
             self._wake.clear()
 
     def tick(self) -> None:
+        self.jobs_tick()
         self.scheduler_tick()
         self.quarantine_tick()
         self.pod_monitor_tick()
@@ -612,8 +653,13 @@ class RuntimeController:
             self._early_reclaim.release()
 
     def busy_actors(self) -> set[str]:
+        """Actors with coordinator work in flight or a brain job not yet applied."""
         with self._inflight_lock:
-            return set(self._inflight)
+            busy = set(self._inflight)
+        with self.db.tx() as conn:
+            busy.update(r["actor_id"] for r in conn.execute(
+                "SELECT DISTINCT actor_id FROM brain_jobs WHERE processed_at IS NULL"))
+        return busy
 
     # ------------------------------------------------------------------ scheduling
 
@@ -859,24 +905,24 @@ class RuntimeController:
                              payload={"pod": pod.name, "pod_uid": pod.uid, "node": pod.node,
                                       "slot_id": alloc.slot_id,
                                       "ready_seconds": round(ready_seconds, 3)})
+                # The brain restores the committed workspace/workflow into the clean Pod.
+                restore_job = self._insert_job(conn, alloc.actor_id, None, alloc.epoch,
+                                               "restore")
         if actor is None:
             if alloc.standby_uid is None:  # a late on-demand create may need cleanup
                 self._delete_and_confirm(pod.name, pod.uid)
             return
 
-        # Restore committed workspace/workflow into the clean Pod (P4; no-op before).
-        try:
-            restore_started = time.monotonic()
-            self.lifecycle.restore(self._context(actor, None))
-            restore_seconds = time.monotonic() - restore_started
-        except StaleAssignment:
+        done = self._await_job(restore_job)
+        if done is None or done["outcome"] == "stale":
             return
-        except Exception as exc:  # restore failure: never run on a partially restored pod
-            log.exception("restore failed for %s", alloc.actor_id)
-            self._allocation_failed(alloc, pod, f"restore failed: {exc}")
+        if done["outcome"] != "ok":  # never run on a partially restored pod
+            self._allocation_failed(alloc, pod,
+                                    f"restore failed ({done['outcome']}): {done['error']}")
             return
+        restore_seconds = float((done["result"] or {}).get("restore_seconds", 0.0))
 
-        task = None
+        run_job = None
         with self.db.tx() as conn:
             actor = self._lock_reservation(conn, alloc)
             if actor is None:
@@ -900,10 +946,12 @@ class RuntimeController:
                     "started_at=COALESCE(started_at, clock_timestamp()) WHERE task_id=%s",
                     (task["task_id"],))
                 self._set_status(conn, actor, A.RUNNING, "worker ready")
+                run_job = self._insert_job(conn, alloc.actor_id, task["task_id"], alloc.epoch,
+                                           "run_task")
             else:
                 self._set_status(conn, actor, A.IDLE, "worker ready, no pending task")
-        if task:
-            self._run_task(alloc.actor_id, task["task_id"], alloc.epoch)
+        if run_job:
+            self._kick(run_job)
 
     def _allocation_failed(self, alloc: Allocation, pod: PodRef | None, reason: str, *,
                            confirmed_absent: bool | None = None) -> None:
@@ -978,30 +1026,119 @@ class RuntimeController:
 
     # ------------------------------------------------------------------ task execution
 
-    def _run_task(self, actor_id: str, task_id: str, epoch: int) -> None:
-        with self.db.tx() as conn:
-            actor = conn.execute("SELECT * FROM actors WHERE actor_id=%s",
-                                 (actor_id,)).fetchone()
-            task = conn.execute("SELECT * FROM tasks WHERE task_id=%s", (task_id,)).fetchone()
-            append_event(conn, "TASK_STARTED", actor_id=actor_id, task_id=task_id, epoch=epoch,
-                         payload={"pod": actor["pod_name"], "node": actor["node_name"],
-                                  "attempt": task["attempt"]})
-        if actor["lease_epoch"] != epoch:
+    @staticmethod
+    def _insert_job(conn: psycopg.Connection[Any], actor_id: str, task_id: str | None,
+                    epoch: int, kind: str) -> int:
+        """Queue brain work inside the caller's transaction (published on commit)."""
+        job_id = conn.execute(
+            "INSERT INTO brain_jobs (actor_id, task_id, epoch, kind) VALUES (%s,%s,%s,%s) "
+            "RETURNING job_id", (actor_id, task_id, epoch, kind)).fetchone()["job_id"]
+        conn.execute("NOTIFY kubeagent_jobs")
+        return job_id
+
+    @staticmethod
+    def _retire_jobs(conn: psycopg.Connection[Any], actor_id: str, below_epoch: int) -> None:
+        """Fencing: jobs of older epochs are closed; a late brain write-back finds no row."""
+        conn.execute(
+            "UPDATE brain_jobs SET status='DONE', outcome=COALESCE(outcome, 'stale'), "
+            "error=COALESCE(error, 'assignment fenced'), "
+            "finished_at=COALESCE(finished_at, clock_timestamp()), "
+            "processed_at=clock_timestamp() "
+            "WHERE actor_id=%s AND processed_at IS NULL AND epoch < %s",
+            (actor_id, below_epoch))
+
+    def _brain_inline(self) -> bool:
+        return self.brain is not None and not self.brain.running
+
+    def _kick(self, job_id: int) -> None:
+        """Embedded brain not started (tests driving ticks): execute and apply now."""
+        if not self._brain_inline():
             return
-        ctx = self._context(actor, task)
-        try:
-            outcome = self.runner.run(ctx)
-        except StaleAssignment:
+        with self.db.tx() as conn:
+            actor_id = conn.execute("SELECT actor_id FROM brain_jobs WHERE job_id=%s",
+                                    (job_id,)).fetchone()["actor_id"]
+
+        def run() -> None:
+            self.brain.run_job(job_id)
+            self.jobs_tick()
+
+        self._submit_job(actor_id, run)
+
+    def _claim_result(self, job_id: int) -> dict[str, Any] | None:
+        """Take responsibility for applying a finished job (exactly once)."""
+        with self.db.tx() as conn:
+            return conn.execute(
+                "UPDATE brain_jobs SET processed_at=clock_timestamp() WHERE job_id=%s "
+                "AND status='DONE' AND processed_at IS NULL RETURNING *", (job_id,)).fetchone()
+
+    def _await_job(self, job_id: int, poll: float = 0.05) -> dict[str, Any] | None:
+        """Wait for a restore/checkpoint job and claim its result.
+
+        Returns the finished row, a ``stale`` row if the assignment was fenced meanwhile,
+        or None when the controller stops.
+        """
+        if self._brain_inline():
+            self.brain.run_job(job_id)
+        while not self._stop.is_set():
+            with self.db.tx() as conn:
+                row = conn.execute(
+                    "SELECT j.*, a.lease_epoch AS actor_epoch FROM brain_jobs j "
+                    "JOIN actors a USING (actor_id) WHERE j.job_id=%s", (job_id,)).fetchone()
+            if row["status"] == "DONE":
+                claimed = self._claim_result(job_id)
+                return claimed if claimed is not None else {**row, "outcome": "stale"}
+            if row["status"] == "READY" and row["actor_epoch"] != row["epoch"]:
+                with self.db.tx() as conn:
+                    self._retire_jobs(conn, row["actor_id"], row["actor_epoch"])
+                return {**row, "outcome": "stale"}
+            self._stop.wait(poll)
+        return None
+
+    def jobs_tick(self) -> None:
+        """Apply finished run_task jobs; expire brain leases; close stale READY jobs."""
+        with self.db.tx() as conn:
+            expired = conn.execute(
+                "UPDATE brain_jobs SET status='DONE', outcome='lease_expired', "
+                "error='brain lease expired', finished_at=clock_timestamp(), "
+                "processed_at=CASE WHEN kind='run_task' THEN clock_timestamp() END "
+                "WHERE status='CLAIMED' AND lease_expires_at < clock_timestamp() "
+                "RETURNING *").fetchall()
+            for row in expired:
+                append_event(conn, "BRAIN_LEASE_EXPIRED", actor_id=row["actor_id"],
+                             task_id=row["task_id"], epoch=row["epoch"],
+                             payload={"job_id": row["job_id"], "kind": row["kind"],
+                                      "brain": row["claimed_by"]})
+            conn.execute(
+                "UPDATE brain_jobs j SET status='DONE', outcome='stale', "
+                "error='assignment fenced', finished_at=clock_timestamp(), "
+                "processed_at=CASE WHEN j.kind='run_task' THEN clock_timestamp() END "
+                "FROM actors a WHERE a.actor_id=j.actor_id AND j.status='READY' "
+                "AND a.lease_epoch <> j.epoch")
+            done = conn.execute(
+                "UPDATE brain_jobs SET processed_at=clock_timestamp() WHERE kind='run_task' "
+                "AND status='DONE' AND processed_at IS NULL RETURNING *").fetchall()
+        for row in expired:
+            if row["kind"] == "run_task":
+                self._submit_job(row["actor_id"], self._apply_run_task, row)
+        for row in done:
+            self._submit_job(row["actor_id"], self._apply_run_task, row)
+
+    def _apply_run_task(self, row: dict[str, Any]) -> None:
+        actor_id, task_id, epoch = row["actor_id"], row["task_id"], row["epoch"]
+        outcome, result, error = row["outcome"], row["result"] or {}, row["error"]
+        if outcome in ("ok", "failed"):
+            self._finish_task(actor_id, task_id, epoch, TaskOutcome(
+                bool(result.get("success")), result.get("result") or {}, result.get("error")))
+        elif outcome == "sandbox_lost":
+            self.on_sandbox_lost(actor_id, epoch, f"sandbox lost during task: {error}")
+        elif outcome == "lease_expired":
+            self.on_sandbox_lost(actor_id, epoch, "brain lease expired")
+        elif outcome == "stale":
             self.emit(actor_id, task_id, epoch, "STALE_RESULT_REJECTED",
                       {"stage": "runner fenced"})
-            return
-        except SandboxLost as exc:
-            self.on_sandbox_lost(actor_id, epoch, f"sandbox lost during task: {exc}")
-            return
-        except Exception as exc:
-            log.exception("runner crashed for %s", actor_id)
-            outcome = TaskOutcome(False, {}, f"runner error: {type(exc).__name__}: {exc}")
-        self._finish_task(actor_id, task_id, epoch, outcome)
+        else:
+            self._finish_task(actor_id, task_id, epoch,
+                              TaskOutcome(False, {}, f"runner error: {error}"))
 
     def _finish_task(self, actor_id: str, task_id: str, epoch: int,
                      outcome: TaskOutcome) -> None:
@@ -1051,13 +1188,16 @@ class RuntimeController:
             self._set_status(conn, actor, A.CHECKPOINTING, reason)
             conn.execute("UPDATE worker_slots SET state='RELEASING', updated_at=now() "
                          "WHERE actor_id=%s", (actor_id,))
-        try:
-            self.lifecycle.before_suspend(self._context(actor, None))
-        except Exception as exc:
-            log.exception("checkpoint before suspend failed for %s", actor_id)
+            checkpoint_job = self._insert_job(conn, actor_id, None, epoch, "checkpoint")
+        done = self._await_job(checkpoint_job)
+        if done is None or done["outcome"] == "stale":
+            return False
+        if done["outcome"] != "ok":
+            error = done["error"] or done["outcome"]
+            log.warning("checkpoint before suspend failed for %s: %s", actor_id, error)
             self.emit(actor_id, None, epoch, "SUSPEND_CHECKPOINT_FAILED",
-                      {"reason": f"{type(exc).__name__}: {exc}"[:500]})
-            self.on_sandbox_lost(actor_id, epoch, f"checkpoint failed before suspend: {exc}",
+                      {"reason": f"{done['outcome']}: {error}"[:500]})
+            self.on_sandbox_lost(actor_id, epoch, f"checkpoint failed before suspend: {error}",
                                  from_checkpointing=True)
             return False
         confirmed = self._delete_and_confirm(actor["pod_name"], actor["pod_uid"])
@@ -1113,6 +1253,7 @@ class RuntimeController:
             # Fence first: new epoch, old worker can no longer commit.
             self._set_status(conn, actor, A.RECOVERING, reason[:200],
                              lease_epoch=epoch + 1, assignment_id=None)
+            self._retire_jobs(conn, actor_id, epoch + 1)
             append_event(conn, "ACTOR_FENCED", actor_id=actor_id, epoch=epoch + 1,
                          payload={"old_epoch": epoch, "pod": pod_name, "reason": reason[:500]})
             slot = conn.execute("SELECT slot_id FROM worker_slots WHERE actor_id=%s FOR UPDATE",
@@ -1223,6 +1364,13 @@ class RuntimeController:
             actors = conn.execute("SELECT * FROM actors").fetchall()
             conn.execute("UPDATE allocation_queue SET status='WAITING' "
                          "WHERE status='ALLOCATING'")
+            # Continuations of unapplied brain jobs lived in the previous process; their
+            # Actors are fenced and recovered below, so the jobs are closed as stale.
+            conn.execute(
+                "UPDATE brain_jobs SET status='DONE', outcome=COALESCE(outcome, 'stale'), "
+                "error=COALESCE(error, 'coordinator restart'), "
+                "finished_at=COALESCE(finished_at, clock_timestamp()), "
+                "processed_at=clock_timestamp() WHERE processed_at IS NULL")
         known = {s["pod_name"] for s in slots if s["pod_name"]}
         for actor in actors:
             if actor["status"] in HOLDS_WORKER or actor["status"] == A.RECOVERING:

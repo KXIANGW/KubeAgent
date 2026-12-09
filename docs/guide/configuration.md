@@ -63,6 +63,9 @@ llm:
 | `standby_min` | 1（程式預設 0） | 佇列無人等待時，用空 slot 預建一次性 Pod。可設 0 到 `sandbox.slots`，設 0 後所有 Actor 暫停時 Pod 數可歸零 |
 | `idle_reclaim_when_queued` | true | 有任務等待且沒有 FREE、STANDBY 或 WARMING slot 時，提早回收閒置最久的 Actor，每次一個。設 false 則依原本的閒置逾時回收 |
 | `sandbox.runtime` | gvisor | `gvisor`，或 `runc`（只用於比較） |
+| `brain_concurrency` | `actor_count` + `sandbox.slots` | 每個 Brain 同時執行的 job 上限。被 fence 的 job 要等 runner 在下一步發現才會結束，所以多留恢復用的名額 |
+| `job_lease_seconds` | 30 | Brain 租約秒數；到期後由 Coordinator 撤銷舊 Pod 的租用並恢復 Actor |
+| `job_heartbeat_seconds` | 10 | 執行中的 job 續約間隔，必須小於租約的一半 |
 | `idle_timeout_seconds` | 60 | 任務結束後閒置多久回收 Pod |
 | `tool_timeout_seconds` | 60 | 單一工具呼叫的 timeout |
 | `postgres.port` | 15432 | 主機連到 PostgreSQL 的 port |

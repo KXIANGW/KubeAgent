@@ -32,7 +32,7 @@
 | P7 Evaluation | VERIFIED（核心實驗；5/3、50 MiB、Node 矩陣 DEFERRED） | `experiments/*.py` 4 組實測 + `experiments/results/SUMMARY.md`；乾淨重建 cluster 後全套 188 passed + app 3/2 demo E2E | `add: evaluation benchmarks and demo guide` |
 | P8 Optional | DEFERRED | — | — |
 | T1 Sandbox Pool / warm pool | VERIFIED（FakeKube＋真實 kind 冒煙；完整 Demo 與恢復延遲量測併入 T2 後的 host 驗證） | `tests/runtime/test_sandbox_pool.py` 23 passed；全套 223 passed、ruff 通過；`experiments/pool_smoke.py`（gVisor、namespace `kubeagent-sandbox-t`、暫時 DB）2 次：備用 Pod 就緒 1.21/1.01 s、租用備用 `ready_seconds` 0.002/0.004 s 且 Pod UID 相同、lease label patch 成功、補建、Pod 數 ≤ 2、閒置回收後依下限重建 1 個備用 | `feat: add sandbox warm pool and early reclaim` |
-| T2 Coordinator / brain split | NOT STARTED | — | — |
+| T2 Coordinator / brain split | VERIFIED（host 模式三個獨立程序＋真實 kind/gVisor；容器化與 RBAC 在 T3） | `tests/runtime/test_brain_jobs.py` 6 passed；全套（含 integration）251 passed、`ruff check src tests experiments` 通過；`experiments/roles_host_check.py --node-pause --live`（namespace `kubeagent-sandbox-t`、DB `kubeagent_target`、bucket `kubeagent-target`、port 8001、idle 20 s）23/23：Demo 1 首次租用 standby Pod（佇列等待 0.2 s）、Demo 2 Pod 數峰值 2 且 user1 提早回收、Demo 3 resume 到新 Pod 且修正保留、Demo 4 `POLICY_DENIED`、Demo 5 Pod 刪除後 `WORKFLOW_RESUMED`、brain SIGKILL 後 28.4 s lease 過期→fence→新 Pod 由新 brain 完成、檔案面板寫入後可讀回、docker pause worker 後 52.6 s 在另一 node 完成且 unpause 後 `NODE_RECOVERED`、live Gemini（gemini-3.5-flash-lite）修 bug 成功 | `feat: split coordinator and agent brain over a job queue` |
 | T3 In-cluster deployment | NOT STARTED | — | — |
 | T4 Sandbox executor channel | NOT STARTED | — | — |
 
@@ -317,6 +317,13 @@ Valid status: NOT STARTED / IN PROGRESS / BLOCKED / VERIFIED / DEFERRED. VERIFIE
 ## Known decisions / constraints
 
 See AGENTS.md and PROJECT_SPEC.md. No Redis, no Substrate Runtime, no Go, no process snapshot. 3 default / 5 max Actors, 2 default / 3 max sandbox slots, 60s idle. Optional CI/CD/monitoring last. Keep all core decisions in SPEC; do not fork contradictory instructions here.
+
+### 2026-12-09 — T2 Coordinator / brain split — Claude Code + Codex（branch `feat/target-architecture`）
+
+- 實作：Codex 先完成 `runtime/context.py` 與 `brain/worker.py` 雛形後遇用量上限；其餘由 Claude Code 完成並審查。
+- 變更：PostgreSQL `brain_jobs`（restore／run_task／checkpoint；每個 Actor 最多一個未處理 job；`FOR UPDATE SKIP LOCKED` 認領、只認領 epoch 仍為目前 lease 的 job；lease＋heartbeat；`NOTIFY kubeagent_jobs`）；`BrainWorker` 寫回前核對認領者與 lease，被拒時記 `STALE_RESULT_REJECTED`；controller 的 restore／checkpoint job 由建立它的 thread 等待結果，run_task 結果由 `jobs_tick` 套用；brain lease 過期→`BRAIN_LEASE_EXPIRED`→fence→新 Pod 從 recovery point 繼續（不在原 Pod 重跑）；fence 時退休舊 epoch 的 job；startup reconcile 關閉所有未處理 job。設定 `brain_concurrency`（預設 actor_count＋sandbox_slots）、`job_lease_seconds` 30、`job_heartbeat_seconds` 10。`python -m kubeagent.app coordinator|brain|api` 與對應 Makefile target；`serve` 仍為單一程序（內嵌 brain）。
+- 測試：見 tracker。Host 驗證腳本 `experiments/roles_host_check.py` 以三個獨立程序跑在隔離環境（namespace／DB／bucket／port 皆與 Demo 分開），每次重建 DB；node pause 只操作 `kubeagent-worker*`，finally 一律 unpause，結束後三個 node 皆 Ready、測試 namespace 無殘留 Pod。
+- 限制：idle 調為 20 s 以縮短驗證（Demo 預設仍 60 s）；brain 仍以 kubectl exec 操作 sandbox（T4 改 executor）；全套測試時 integration tests 在 `kubeagent-sandbox` 留下一個孤兒 Pod（測試 controller `stop()` 依設計不刪 Pod），未刪除，下次 `serve` 啟動核對會清除。
 
 ### 2026-12-09 — T1 Sandbox Pool / warm pool — Claude Code + Codex（branch `feat/target-architecture`）
 

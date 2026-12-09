@@ -145,3 +145,27 @@ CREATE TABLE IF NOT EXISTS sessions (
     expires_at  timestamptz NOT NULL
 );
 CREATE INDEX IF NOT EXISTS sessions_user ON sessions (user_id);
+
+CREATE TABLE IF NOT EXISTS brain_jobs (
+    job_id           bigserial PRIMARY KEY,
+    actor_id         text NOT NULL REFERENCES actors(actor_id),
+    task_id          text REFERENCES tasks(task_id),
+    epoch            bigint NOT NULL,
+    kind             text NOT NULL CHECK (kind IN ('restore', 'run_task', 'checkpoint')),
+    status           text NOT NULL DEFAULT 'READY' CHECK (status IN ('READY', 'CLAIMED', 'DONE')),
+    outcome          text CHECK (outcome IN ('ok','failed','sandbox_lost','stale','error','lease_expired')),
+    payload          jsonb NOT NULL DEFAULT '{}',
+    result           jsonb,
+    error            text,
+    claimed_by       text,
+    claimed_at       timestamptz,
+    lease_expires_at timestamptz,
+    finished_at      timestamptz,
+    processed_at     timestamptz,
+    created_at       timestamptz NOT NULL DEFAULT clock_timestamp(),
+    CHECK ((status = 'DONE') = (outcome IS NOT NULL)),
+    CHECK (processed_at IS NULL OR status = 'DONE')
+);
+CREATE UNIQUE INDEX IF NOT EXISTS brain_jobs_one_active_per_actor
+    ON brain_jobs (actor_id) WHERE processed_at IS NULL;
+CREATE INDEX IF NOT EXISTS brain_jobs_ready ON brain_jobs (job_id) WHERE status = 'READY';

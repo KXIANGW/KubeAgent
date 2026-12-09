@@ -4,7 +4,8 @@
 PY ?= scripts/py
 
 .PHONY: requirements preflight test test-integration test-all lint cluster cluster-up \
-	sandbox-image storage netpol init-users serve pods demo-reset cluster-down clean-all
+	sandbox-image storage netpol init-users serve coordinator brain api pods demo-reset \
+	cluster-down clean-all
 
 # Regenerate requirements.txt (pip/conda install) from uv.lock.
 requirements:
@@ -54,6 +55,17 @@ init-users:
 # Trusted API + UI on http://127.0.0.1:8000/ui (Ctrl+C stops it at once).
 serve:
 	GRADIO_ANALYTICS_ENABLED=False $(PY) -m kubeagent.app serve
+
+# The same roles as separate processes (PROJECT_SPEC 15.1); start each in its own terminal.
+# Only one coordinator at a time. Brains can be started more than once.
+coordinator:
+	$(PY) -m kubeagent.app coordinator
+
+brain:
+	$(PY) -m kubeagent.app brain
+
+api:
+	GRADIO_ANALYTICS_ENABLED=False $(PY) -m kubeagent.app api
 
 # Sandbox Pods with their Actor and epoch, refreshed every second.
 pods:

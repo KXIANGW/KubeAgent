@@ -96,6 +96,14 @@ class Settings(BaseSettings):
     allocation_timeout_seconds: float = Field(default=120.0, gt=0, le=1800)
     recovery_retry_limit: int = Field(default=2, ge=0, le=5)
 
+    # --- Brain job execution ---
+    # A fenced job keeps its thread until the runner notices (next step), so leave room
+    # for a recovery restore next to every live task.
+    brain_concurrency: int = Field(
+        default_factory=lambda data: data["actor_count"] + data["sandbox_slots"], ge=1)
+    job_lease_seconds: float = Field(default=30, gt=0, allow_inf_nan=False)
+    job_heartbeat_seconds: float = Field(default=10, gt=0, allow_inf_nan=False)
+
     # --- Failure detection (P5) ---
     pod_relist_seconds: float = Field(default=2.0, gt=0, le=60)
     probe_period_seconds: float = Field(default=5.0, gt=0, le=60)
@@ -199,6 +207,8 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _cross_field_checks(self) -> Settings:
+        if self.job_heartbeat_seconds >= self.job_lease_seconds / 2:
+            raise ValueError("job heartbeat must be shorter than half the lease")
         if self.standby_min > self.sandbox_slots:
             raise ValueError("standby_min exceeds sandbox_slots")
         if parse_cpu_millicores(self.sandbox_cpu_request) > parse_cpu_millicores(

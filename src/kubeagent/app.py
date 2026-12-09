@@ -2,9 +2,15 @@
 
     python -m kubeagent.app init-users   # create demo accounts (random passwords)
     python -m kubeagent.app reset-demo --yes   # erase Actors/tasks/workspaces, new accounts
-    python -m kubeagent.app serve        # API + UI on http://127.0.0.1:8000/ui
+    python -m kubeagent.app serve        # all roles in one process; UI on :8000/ui
+    python -m kubeagent.app coordinator  # scheduling, sandbox Pods, failure handling
+    python -m kubeagent.app brain        # executes brain jobs (restore, tasks, checkpoints)
+    python -m kubeagent.app api          # API + UI only
 
-The process holds platform credentials (PostgreSQL, RustFS, LLM key, kube context); none
+Roles (PROJECT_SPEC 15.1) hand work over through PostgreSQL (``brain_jobs``), so `serve`
+and the separate processes run the same code path. Credentials per role: the coordinator
+has PostgreSQL and Kubernetes; the brain has PostgreSQL, RustFS and the LLM key; the API
+has PostgreSQL and RustFS (read-only use: the file panel reads committed archives). None
 of them is ever passed to a sandbox Pod.
 """
 
@@ -145,6 +151,100 @@ def build_runtime(settings: Settings):
     return ctl, mgr, service
 
 
+class _NoKube:
+    """The API role has no Kubernetes access; any use is a programming error."""
+
+    def __getattr__(self, name: str):
+        from kubeagent.runtime.pods import KubeUnavailable
+
+        def refuse(*_args: object, **_kwargs: object) -> None:
+            raise KubeUnavailable(f"the api role has no Kubernetes access ({name})")
+
+        return refuse
+
+
+def _wait_for_signal(log: logging.Logger, on_stop) -> None:
+    import threading
+
+    stopped = threading.Event()
+
+    def handler(signum: int, _frame: object) -> None:
+        log.info("%s: stopping", signal.Signals(signum).name)
+        stopped.set()
+
+    signal.signal(signal.SIGINT, handler)
+    signal.signal(signal.SIGTERM, handler)
+    stopped.wait()
+    on_stop()
+
+
+def run_coordinator(settings: Settings) -> None:
+    """Scheduler, Sandbox Pool, idle monitor, Pod/Node failure handling. No S3, no LLM."""
+    from kubeagent.db.database import Database
+    from kubeagent.runtime.controller import RuntimeController
+    from kubeagent.runtime.pods import RealKube
+
+    log = logging.getLogger("kubeagent.coordinator")
+    db = Database(settings.database_url.get_secret_value(), max_size=20)
+    ctl = RuntimeController(settings, db, RealKube(settings), None, embedded_brain=False)
+    ctl.bootstrap()
+    ctl.start()
+    log.info("coordinator running (sandbox namespace %s)", settings.sandbox_namespace)
+    _wait_for_signal(log, lambda: ctl.stop(wait=False))
+
+
+def run_brain(settings: Settings, grace_seconds: float = 100.0) -> None:
+    """Claim and execute brain jobs. No Kubernetes client (tools use trusted exec)."""
+    import threading
+
+    from kubeagent.agent.models import model_factory
+    from kubeagent.agent.runner import AgentRunner
+    from kubeagent.brain.worker import BrainWorker
+    from kubeagent.checkpoint.manager import CheckpointManager, ObjectStore
+    from kubeagent.db.database import Database
+
+    log = logging.getLogger("kubeagent.brain")
+    db = Database(settings.database_url.get_secret_value(), max_size=20)
+    db.migrate()
+    store = ObjectStore(settings)
+    store.ensure_bucket()
+    mgr = CheckpointManager(settings, db, store, seed_dir=REPO / settings.seed_project)
+    runner = AgentRunner(model_factory(settings), recovery=mgr,
+                         secrets=settings.secret_values())
+    worker = BrainWorker(settings, db, runner, mgr)
+    worker.start(threading.Event())
+    log.info("brain %s running (%d concurrent jobs)", worker.worker_id, worker.concurrency)
+
+    def stop() -> None:
+        # Stop claiming; running jobs get the grace period, then their leases expire and
+        # the coordinator recovers them on new Pods.
+        drained = worker.stop(grace_seconds=grace_seconds)
+        log.info("brain stopped (%s)", "drained" if drained else "jobs left to lease expiry")
+
+    _wait_for_signal(log, stop)
+
+
+def run_api(settings: Settings, host: str, port: int) -> None:
+    """API + UI; reads and writes PostgreSQL, reads committed archives for the file panel."""
+    import uvicorn
+
+    from kubeagent.api.app import create_app
+    from kubeagent.api.auth import SessionStore
+    from kubeagent.api.service import KubeAgentService
+    from kubeagent.checkpoint.manager import CheckpointManager, ObjectStore
+    from kubeagent.db.database import Database
+    from kubeagent.runtime.controller import RuntimeController
+
+    db = Database(settings.database_url.get_secret_value(), max_size=20)
+    db.migrate()
+    mgr = CheckpointManager(settings, db, ObjectStore(settings),
+                            seed_dir=REPO / settings.seed_project)
+    # DB-only use of the controller (submit, status, events); its loop never starts.
+    ctl = RuntimeController(settings, db, _NoKube(), None, embedded_brain=False)
+    service = KubeAgentService(ctl, SessionStore(db), workspace=mgr)
+    uvicorn.run(create_app(service), host=host, port=port, log_level="info")
+
+
 def serve(settings: Settings, host: str, port: int) -> None:
     import uvicorn
 
@@ -202,9 +302,14 @@ def main(argv: list[str] | None = None) -> int:
     init.add_argument("--reset", action="store_true")
     reset = sub.add_parser("reset-demo", help="erase all Actors, tasks and workspaces")
     reset.add_argument("--yes", action="store_true", help="confirm")
-    srv = sub.add_parser("serve")
+    srv = sub.add_parser("serve", help="all roles in one process")
     srv.add_argument("--host", default="127.0.0.1")
     srv.add_argument("--port", type=int, default=8000)
+    sub.add_parser("coordinator", help="scheduler and sandbox Pod control")
+    sub.add_parser("brain", help="execute brain jobs")
+    api = sub.add_parser("api", help="API + UI only")
+    api.add_argument("--host", default="127.0.0.1")
+    api.add_argument("--port", type=int, default=8000)
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO,
                         format="%(asctime)s %(levelname)s %(name)s %(message)s")
@@ -220,6 +325,12 @@ def main(argv: list[str] | None = None) -> int:
                   "and issues new passwords; re-run with --yes", file=sys.stderr)
             return 2
         reset_demo(settings)
+    elif args.cmd == "coordinator":
+        run_coordinator(settings)
+    elif args.cmd == "brain":
+        run_brain(settings)
+    elif args.cmd == "api":
+        run_api(settings, args.host, args.port)
     else:
         serve(settings, args.host, args.port)
     return 0
