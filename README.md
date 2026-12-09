@@ -104,6 +104,8 @@ make serve                              # http://127.0.0.1:8000/ui
 | `make test-integration` | 對 kind cluster 的整合測試 |
 | `make lint` | ruff |
 
+GitHub Actions 會跑 lint 與 unit／runtime／API 測試，通過後建置 image；push 到 `main` 或 `v*` tag 時推到 GHCR，見 [testing.md](docs/guide/testing.md#github-actionsci-與-ghcr)。
+
 清理（由小到大，都要先停止 `make serve`）：
 
 | 指令 | 清掉 | 保留 |

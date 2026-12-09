@@ -1,0 +1,233 @@
+# KubeAgent CI: lint and lockfile checks, then unit + runtime + API tests against a
+# PostgreSQL service container (deterministic scripted agent, no LLM key, no kind cluster).
+# When both pass, the application and sandbox images are built; on a push to main or a
+# v* tag they are published to GHCR.
+#
+# Not run here: tests/integration (needs the kind cluster with gVisor; run locally with
+# `make test-integration`). Third-party actions are pinned to commit SHAs.
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  UV_VERSION: "0.13.13"
+  PYTHON_VERSION: "3.12"
+
+jobs:
+  lint:
+    name: Lint and lockfile
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: ${{ env.PYTHON_VERSION }}
+          enable-cache: true
+      - name: uv.lock is up to date with pyproject.toml
+        run: uv lock --check
+      - name: requirements.txt is up to date with uv.lock
+        run: |
+          uv export --format requirements.txt --no-hashes --all-groups --no-emit-project \
+            --output-file requirements.txt --quiet
+          git diff --exit-code -- requirements.txt
+      - name: Install dependencies
+        run: uv sync --locked
+      - name: Ruff
+        run: uv run ruff check src tests experiments
+
+  test:
+    name: Unit, runtime and API tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      postgres:
+        # Same image as deploy/kubernetes/storage.yaml.
+        image: postgres:17.12-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
+        env:
+          POSTGRES_USER: kubeagent
+          POSTGRES_PASSWORD: ci-only-password
+          POSTGRES_DB: kubeagent
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U kubeagent"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      # Throwaway database of this job only; each test creates and drops its own database.
+      KUBEAGENT_DATABASE_URL: postgresql://kubeagent:ci-only-password@127.0.0.1:5432/kubeagent
+      # A database problem fails the run instead of skipping the runtime/API tests.
+      KUBEAGENT_TEST_REQUIRE_DB: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: ${{ env.PYTHON_VERSION }}
+          enable-cache: true
+      - name: Install dependencies
+        run: uv sync --locked
+      - name: pytest (not integration)
+        run: uv run pytest -q -m "not integration" -p no:cacheprovider
+
+  images:
+    name: Build and publish images
+    needs: [lint, test]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    env:
+      # Push only for a push to main or a v* tag; pull requests and manual runs only build.
+      PUSH: ${{ github.event_name == 'push' }}
+      # Bundled into the app image (brain tool channel); same version as docs/guide/setup.md.
+      KUBECTL_VERSION: v1.37.2
+      KUBECTL_SHA256: c04487523e7aa7d1493f7808174c899db93d7a9cf57531420cd76b9bd415f8f4
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Download and verify kubectl
+        run: |
+          curl -fsSLo "${RUNNER_TEMP}/kubectl" \
+            "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl"
+          echo "${KUBECTL_SHA256}  ${RUNNER_TEMP}/kubectl" | sha256sum -c -
+      - name: Stage the app image build context
+        run: KUBECTL_BIN="${RUNNER_TEMP}/kubectl" scripts/stage_app_image.sh "${RUNNER_TEMP}/app-context"
+      - name: Image names (GHCR needs a lowercase owner)
+        run: |
+          prefix="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}"
+          echo "APP_IMAGE=${prefix}/kubeagent-app" >> "${GITHUB_ENV}"
+          echo "SANDBOX_IMAGE=${prefix}/kubeagent-sandbox" >> "${GITHUB_ENV}"
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Log in to GHCR
+        if: env.PUSH == 'true'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # Tags: sha-<short> always; main + latest on main; 1.2.3 and 1.2 for a v1.2.3 tag;
+      # pr-<n> for pull requests (built, never pushed).
+      - id: meta-app
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ${{ env.APP_IMAGE }}
+          tags: |
+            type=sha,prefix=sha-,format=short
+            type=ref,event=branch
+            type=ref,event=pr
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=latest,enable={{is_default_branch}}
+          labels: |
+            org.opencontainers.image.title=kubeagent-app
+            org.opencontainers.image.description=KubeAgent trusted application (api, coordinator, brain)
+      - id: meta-sandbox
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ${{ env.SANDBOX_IMAGE }}
+          tags: |
+            type=sha,prefix=sha-,format=short
+            type=ref,event=branch
+            type=ref,event=pr
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=latest,enable={{is_default_branch}}
+          labels: |
+            org.opencontainers.image.title=kubeagent-sandbox
+            org.opencontainers.image.description=KubeAgent untrusted Python sandbox
+
+      # Build into the local Docker image store first and smoke-test, then push the same
+      # build (from the cache) only if the smoke tests passed.
+      - name: Build app image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ${{ runner.temp }}/app-context
+          platforms: linux/amd64
+          load: true
+          tags: kubeagent-app:ci
+          cache-from: type=gha,scope=app
+          cache-to: type=gha,mode=max,scope=app,ignore-error=true
+      - name: Build sandbox image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: docker
+          file: docker/sandbox.Dockerfile
+          platforms: linux/amd64
+          load: true
+          tags: kubeagent-sandbox:ci
+          cache-from: type=gha,scope=sandbox
+          cache-to: type=gha,mode=max,scope=sandbox,ignore-error=true
+      - name: Smoke-test images
+        run: |
+          # App: every role's modules import, the CLI starts, kubectl is bundled, non-root.
+          docker run --rm --entrypoint python kubeagent-app:ci -c \
+            "import kubeagent.app, kubeagent.api.app, kubeagent.brain.worker, kubeagent.runtime.controller, kubeagent.ui.page"
+          docker run --rm kubeagent-app:ci --help
+          docker run --rm --entrypoint kubectl kubeagent-app:ci version --client
+          test "$(docker run --rm --entrypoint id kubeagent-app:ci -u)" = 10002
+          # Sandbox: non-root uid 10001, the tools the agent's policy runs are present.
+          test "$(docker run --rm kubeagent-sandbox:ci id -u)" = 10001
+          docker run --rm kubeagent-sandbox:ci python -m pytest --version
+          docker run --rm kubeagent-sandbox:ci git --version
+
+      - name: Push app image
+        if: env.PUSH == 'true'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ${{ runner.temp }}/app-context
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.meta-app.outputs.tags }}
+          labels: ${{ steps.meta-app.outputs.labels }}
+          cache-from: type=gha,scope=app
+      - name: Push sandbox image
+        if: env.PUSH == 'true'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: docker
+          file: docker/sandbox.Dockerfile
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.meta-sandbox.outputs.tags }}
+          labels: ${{ steps.meta-sandbox.outputs.labels }}
+          cache-from: type=gha,scope=sandbox
+      - name: Summary
+        if: always()
+        env:
+          APP_TAGS: ${{ steps.meta-app.outputs.tags }}
+          SANDBOX_TAGS: ${{ steps.meta-sandbox.outputs.tags }}
+        run: |
+          {
+            echo "### Images (pushed: ${PUSH})"
+            echo '```'
+            printf '%s\n%s\n' "${APP_TAGS}" "${SANDBOX_TAGS}"
+            echo '```'
+          } >> "${GITHUB_STEP_SUMMARY}"

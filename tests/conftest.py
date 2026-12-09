@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import os
 import secrets
+from typing import NoReturn
 
 import psycopg
 import pytest
@@ -21,15 +23,23 @@ def _admin_url() -> str | None:
     return settings.database_url.get_secret_value() if settings.database_url else None
 
 
+def _db_unavailable(reason: str) -> NoReturn:
+    """Skip locally; fail when KUBEAGENT_TEST_REQUIRE_DB=1 (CI), so that a missing
+    database can never turn the runtime/API suite into a green run of skipped tests."""
+    if os.environ.get("KUBEAGENT_TEST_REQUIRE_DB") == "1":
+        pytest.fail(reason, pytrace=False)
+    pytest.skip(reason)
+
+
 @pytest.fixture
 def pg_url():
     admin = _admin_url()
     if admin is None:
-        pytest.skip("PostgreSQL not deployed (scripts/deploy_storage.sh)")
+        _db_unavailable("PostgreSQL not deployed (scripts/deploy_storage.sh)")
     try:
         conn = psycopg.connect(admin, autocommit=True, connect_timeout=3)
     except psycopg.OperationalError as exc:
-        pytest.skip(f"PostgreSQL unreachable: {exc}")
+        _db_unavailable(f"PostgreSQL unreachable: {exc}")
     name = f"kubeagent_t_{secrets.token_hex(4)}"
     conn.execute(f'CREATE DATABASE "{name}"')
     base, _, _ = admin.rpartition("/")
