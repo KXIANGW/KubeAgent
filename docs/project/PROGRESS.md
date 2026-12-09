@@ -46,7 +46,7 @@ Valid status: NOT STARTED / IN PROGRESS / BLOCKED / VERIFIED / DEFERRED. VERIFIE
 | Expanded experiment matrix（50 MiB、重複矩陣、OOM） | DEFERRED | — |
 | Full scheduler/restart/orphan/failure injection suite | DEFERRED | — |
 | Worker 執行容量延伸 | DEFERRED | [預建乾淨 Pod、常駐 Worker＋獨立 Actor sandbox](../design/WORKER_OPTIMIZATION.md)已記錄採納條件與驗收方式，待主要功能及 Demo 驗收穩定後評估 |
-| GitHub Actions CI + GHCR images（12/10 使用者要求） | IN PROGRESS（本機以 act 驗證；尚未在 GitHub 上執行） | `.github/workflows/ci.yml`：`lint`、`test`（PostgreSQL service，241 passed、0 skipped）、`images`（建置＋smoke test，push 到 `main`／`v*` 才推 GHCR）；見下方 12/10 紀錄 |
+| GitHub Actions CI + GHCR images（12/10 使用者要求） | VERIFIED（GitHub run 48373031202；kind integration／L3 不在 CI，待討論） | `.github/workflows/ci.yml`：`lint`、`test`（PostgreSQL service，241 passed、0 skipped）、`images`（建置＋smoke test，push 到 `main`／`v*` 才推 GHCR）；見下方 12/10 紀錄 |
 | P8 optional tooling | DEFERRED | — |
 
 ## Session log
@@ -324,6 +324,7 @@ See AGENTS.md and PROJECT_SPEC.md. No Redis, no third-party agent runtime, no Go
 - 變更：新增 `.github/workflows/ci.yml`（`lint` → `uv lock --check`、`requirements.txt` 一致、ruff；`test` → PostgreSQL 17.12 service container 跑 `pytest -m "not integration"`；`images` → 前兩者通過後建 app／sandbox image、smoke test，只有 push 到 `main` 或 `v*` tag 才以 `GITHUB_TOKEN` 推到 `ghcr.io/<owner>/kubeagent-{app,sandbox}`，tag 為 `sha-<short>`、`main`、`latest`、`X.Y.Z`、`X.Y`）。第三方 Action 固定到 commit SHA；kubectl v1.37.2 以固定 SHA-256 驗證（與主機上的 binary 相同）。新增 `scripts/stage_app_image.sh`，`build_app_image.sh` 改用它，本機與 CI 使用相同的 build context；`requirements-app.txt` 改由 stdout 寫出，修正原本 uv 標頭含 `mktemp` 路徑、使內容 hash（image tag）每次不同的問題（兩次整理 hash 相同：`529751b7`）。`tests/conftest.py`：`KUBEAGENT_TEST_REQUIRE_DB=1` 時 DB 不可用會讓測試失敗而非 skip。
 - 驗證：乾淨副本（無 `.env`、無 cluster）以 act 0.2.88（`catthehacker/ubuntu:act-24.04`）執行：`lint` 通過；`test` 241 passed、0 skipped（63 s）；`images`（pull_request 事件，只建置）app／sandbox image 建置成功，smoke test 通過（CLI usage、kubectl v1.37.2、uid 10002／10001、pytest 9.2.0、git 2.47.3）。反向檢查：`KUBEAGENT_TEST_REQUIRE_DB=1` 加上錯誤的 DB URL 時，3 個 DB 測試為 error；未設定時為 skip。
 - 未驗證：`docker/metadata-action` 需要 GitHub token，act 中無法執行（已在副本中跳過此步驟後驗證其餘步驟）；GHCR login／push 與實際 tag 只能 push 到 GitHub 後確認。integration tests（kind＋gVisor）不在 CI。
+- GitHub 實測：使用者同意後經 SSH push `2672d86` 到 `main`，run 48373031202（push 事件）三個 job 全部成功，`images` job 約 2.5 分鐘；GHCR 可匿名讀取 `kxiangw/kubeagent-app` 與 `kxiangw/kubeagent-sandbox` 的 tag：`main`、`latest`、`sha-2672d86`。semver tag（`v*`）尚未實測。L3（kind integration 上 CI）延後討論。
 
 ### 2026-12-09 — 完整性檢查與公開前整理 — Claude Code + Codex（branch `feat/target-architecture`）
 
