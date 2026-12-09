@@ -11,7 +11,7 @@ CTX="$(mktemp -d)"
 trap 'rm -rf "${CTX}"' EXIT
 
 "${REPO_ROOT}/scripts/stage_app_image.sh" "${CTX}"
-CONTENT="$(cd "${CTX}" && find . -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum | cut -c1-8)"
+CONTENT="$(cd "${CTX}" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -c1-8)"
 TAG="${APP_IMAGE_TAG:-$(git -C "${REPO_ROOT}" rev-parse --short HEAD)-${CONTENT}}"
 IMAGE="kubeagent-app:${TAG}"
 

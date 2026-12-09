@@ -27,23 +27,33 @@ scripts/py -m pytest -q tests/unit/test_policy.py -k rm   # 跑單一檔案或�
 
 ## GitHub Actions（CI 與 GHCR）
 
-[`.github/workflows/ci.yml`](../../.github/workflows/ci.yml) 在 push 到 `main`、`v*` tag、對 `main` 的 pull request，以及手動觸發時執行：
+[`.github/workflows/ci.yml`](../../.github/workflows/ci.yml) 的觸發條件：
+
+- push 到 `main`、對 `main` 的 pull request：只有以下路徑有變更時才執行：`src/`、`tests/`、`config/`、`examples/`、`docker/`、`experiments/**/*.py`、`pyproject.toml`、`uv.lock`、`requirements.txt`、`scripts/stage_app_image.sh`、`.github/workflows/ci.yml`、`.github/scripts/`。只改文件（`docs/`、`README.md`、`AGENTS.md`、實驗結果等）時不執行。
+- push `v*` tag：一定執行（路徑過濾對 tag 無效）。
+- 手動觸發（workflow_dispatch）。
 
 | Job | 內容 |
 |---|---|
 | `lint` | `uv lock --check`、`requirements.txt` 與 `uv.lock` 一致、`ruff check` |
 | `test` | `pytest -m "not integration"`（unit + runtime + API），使用與 `deploy/kubernetes/storage.yaml` 相同 image 的 PostgreSQL service container。設定 `KUBEAGENT_TEST_REQUIRE_DB=1`，DB 連不上時測試會失敗，不會被 skip |
-| `images` | 前兩個 job 通過後才執行。建置 app 與 sandbox image 並做 smoke test（模組可匯入、CLI 可啟動、內含 kubectl、非 root uid）；只有 push 到 `main` 或 `v*` tag 時才推到 GHCR |
+| `images` | 前兩個 job 通過後才執行。兩個 image 分開判斷（見下方）；有變更的 image 才會建置並做 smoke test（模組可匯入、CLI 可啟動、內含 kubectl、非 root uid），且只有 push 到 `main` 或 `v*` tag 時才推到 GHCR |
 
-Image 與 tag：
+各 image 是否重新建置與上傳：
 
-| Image | Tag |
+1. 整理 build context：app 使用 `scripts/stage_app_image.sh`（Dockerfile、Git 追蹤的 `src`／`config`／`examples`、`requirements-app.txt`、固定版本的 kubectl）；sandbox 只有 `docker/sandbox.Dockerfile`。
+2. `.github/scripts/context_hash.sh` 計算 context 的內容 hash（16 碼）。
+3. `.github/scripts/image_plan.sh` 查詢 GHCR：如果 `ctx-<hash>` 已存在，而且 `latest` 指向同一個 manifest，代表最新發佈的 image 就是用這份內容建的，就不建置也不上傳；否則建置。查不到或 registry 錯誤時一律建置（fail safe）。`v*` tag 一律建置並上傳。
+
+例如只改 `tests/`：CI 會跑測試，兩個 image 都略過；只改 `src/`：只有 app image 重新上傳，sandbox 不動。
+
+| Image | Tag（每次上傳） |
 |---|---|
-| `ghcr.io/<owner>/kubeagent-app`、`ghcr.io/<owner>/kubeagent-sandbox` | 每次 push：`sha-<短 commit>`；`main`：再加 `main`、`latest`；tag `v1.2.3`：再加 `1.2.3`、`1.2` |
+| `ghcr.io/<owner>/kubeagent-app`、`ghcr.io/<owner>/kubeagent-sandbox` | `ctx-<內容 hash>`、`sha-<短 commit>`；`main` 上再加 `main`、`latest`；tag `v1.2.3` 再加 `1.2.3`、`1.2` |
 
-- app image 的 build context 由 `scripts/stage_app_image.sh` 整理，與本機 `scripts/build_app_image.sh` 相同；CI 下載固定版本的 kubectl，並以寫在 workflow 中的 SHA-256 驗證。
-- 第三方 Action 都固定到 commit SHA。CI 不需要任何 secret；推 GHCR 只用內建的 `GITHUB_TOKEN`（該 job 有 `packages: write`）。
-- GHCR 第一次建立的 package 預設為 private；要公開請到 package 設定修改。
+內容沒變的 commit 不會得到 `sha-<commit>` tag；要找某個 commit 對應的 image，請在該 commit 依上述步驟計算 `ctx-<hash>`。
+
+- CI 下載固定版本的 kubectl，並以寫在 workflow 中的 SHA-256 驗證。第三方 Action 都固定到 commit SHA。CI 不需要任何 secret；GHCR 只用內建的 `GITHUB_TOKEN`（該 job 有 `packages: write`）。
 - `tests/integration` 不在 CI 執行，必須在有 kind cluster 的主機上以 `make test-integration` 執行。kind 叢集內的部署仍使用本機載入的 image（`imagePullPolicy: Never`），不會從 GHCR 拉取。
 - 本機可用 [act](https://github.com/nektos/act) 執行 `lint`、`test` 與 `images` 的建置部分；`docker/metadata-action` 需要 GitHub token，在 act 中會失敗。
 

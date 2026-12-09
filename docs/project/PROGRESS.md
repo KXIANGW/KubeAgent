@@ -326,6 +326,13 @@ See AGENTS.md and PROJECT_SPEC.md. No Redis, no third-party agent runtime, no Go
 - 未驗證：`docker/metadata-action` 需要 GitHub token，act 中無法執行（已在副本中跳過此步驟後驗證其餘步驟）；GHCR login／push 與實際 tag 只能 push 到 GitHub 後確認。integration tests（kind＋gVisor）不在 CI。
 - GitHub 實測：使用者同意後經 SSH push `2672d86` 到 `main`，run 48373031202（push 事件）三個 job 全部成功，`images` job 約 2.5 分鐘；GHCR 可匿名讀取 `kxiangw/kubeagent-app` 與 `kxiangw/kubeagent-sandbox` 的 tag：`main`、`latest`、`sha-2672d86`。semver tag（`v*`）尚未實測。L3（kind integration 上 CI）延後討論。
 
+### 2026-12-10 — CI 路徑過濾與各 image 依內容發佈 — Claude Code
+
+- 範圍：使用者要求只有關鍵檔案變更才觸發 CI／GHCR，且每個 image 只在自己的內容變更時才上傳。
+- 變更：workflow 的 push／pull_request 加上 `paths` 白名單（src、tests、config、examples、docker、experiments 的 `.py`、依賴檔、`scripts/stage_app_image.sh`、CI 本身），`v*` tag 不受影響。新增 `.github/scripts/context_hash.sh`（build context 內容 hash）、`ghcr_digest.sh`（查 GHCR manifest digest，失敗時回空值）、`image_plan.sh`（`ctx-<hash>` 存在且與 `latest` 同 digest 才略過；release tag 一律建置）。sandbox 改用只含 Dockerfile 的 context。image 新增 tag `ctx-<hash>` 與 label `io.kubeagent.context-hash`。
+- 修正：檔案排序原本受 locale 影響，本機（en_US.UTF-8）與 runner（C）算出不同 hash；`context_hash.sh` 與 `build_app_image.sh` 改為 `LC_ALL=C sort`，修正後本機與 act 都是 app `a144bbdd9db8c266`、sandbox `1a63ce93eb230d48`。
+- 驗證：`ghcr_digest.sh` 對真實 GHCR 取得 `latest`／`main`／`sha-2672d86` 的相同 digest，不存在的 tag 或 package 回空值，錯誤 token 會改用匿名查詢；`image_plan.sh` 以 stub 測三種情況（相同→略過、`latest` 不同→建置、無 ctx→建置）；act（pull_request）三個 job 成功，241 passed，兩個 image 建置並通過 smoke test。
+
 ### 2026-12-09 — 完整性檢查與公開前整理 — Claude Code + Codex（branch `feat/target-architecture`）
 
 - 範圍：使用者決定移除 T4（工具通道維持 `kubectl exec`，理由見 SPEC §15.4），並要求整個 repo 公開前做完整性檢查。Codex（gpt-6.2-astra，effort high，read-only）做兩輪全 repo review（第 1 輪 35 項、第 2 輪 17 項），由 Claude Code 判斷、修正與驗證。

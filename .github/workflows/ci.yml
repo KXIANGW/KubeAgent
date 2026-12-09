@@ -1,7 +1,11 @@
 # KubeAgent CI: lint and lockfile checks, then unit + runtime + API tests against a
 # PostgreSQL service container (deterministic scripted agent, no LLM key, no kind cluster).
-# When both pass, the application and sandbox images are built; on a push to main or a
-# v* tag they are published to GHCR.
+# When both pass, each image is built only if its build context changed since the image
+# that `latest` points to; on a push to main or a v* tag a changed image goes to GHCR.
+#
+# Runs only when project files that CI checks or images contain change (see `paths`);
+# documentation-only pushes do not run it. A v* tag always runs (path filters do not
+# apply to tags) and always publishes both images.
 #
 # Not run here: tests/integration (needs the kind cluster with gVisor; run locally with
 # `make test-integration`). Third-party actions are pinned to commit SHAs.
@@ -11,8 +15,34 @@ on:
   push:
     branches: [main]
     tags: ["v*"]
+    paths:
+      - "src/**"
+      - "tests/**"
+      - "config/**"
+      - "examples/**"
+      - "docker/**"
+      - "experiments/**/*.py"
+      - "pyproject.toml"
+      - "uv.lock"
+      - "requirements.txt"
+      - "scripts/stage_app_image.sh"
+      - ".github/workflows/ci.yml"
+      - ".github/scripts/**"
   pull_request:
     branches: [main]
+    paths:
+      - "src/**"
+      - "tests/**"
+      - "config/**"
+      - "examples/**"
+      - "docker/**"
+      - "experiments/**/*.py"
+      - "pyproject.toml"
+      - "uv.lock"
+      - "requirements.txt"
+      - "scripts/stage_app_image.sh"
+      - ".github/workflows/ci.yml"
+      - ".github/scripts/**"
   workflow_dispatch:
 
 permissions:
@@ -117,29 +147,51 @@ jobs:
           curl -fsSLo "${RUNNER_TEMP}/kubectl" \
             "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl"
           echo "${KUBECTL_SHA256}  ${RUNNER_TEMP}/kubectl" | sha256sum -c -
-      - name: Stage the app image build context
-        run: KUBECTL_BIN="${RUNNER_TEMP}/kubectl" scripts/stage_app_image.sh "${RUNNER_TEMP}/app-context"
+      - name: Stage the build contexts
+        run: |
+          KUBECTL_BIN="${RUNNER_TEMP}/kubectl" scripts/stage_app_image.sh "${RUNNER_TEMP}/app-context"
+          # The sandbox Dockerfile copies nothing: its context is the Dockerfile alone.
+          mkdir -p "${RUNNER_TEMP}/sandbox-context"
+          cp docker/sandbox.Dockerfile "${RUNNER_TEMP}/sandbox-context/Dockerfile"
       - name: Image names (GHCR needs a lowercase owner)
         run: |
           prefix="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}"
           echo "APP_IMAGE=${prefix}/kubeagent-app" >> "${GITHUB_ENV}"
           echo "SANDBOX_IMAGE=${prefix}/kubeagent-sandbox" >> "${GITHUB_ENV}"
+
+      # Content hash of each context; build only if `latest` was not built from it.
+      - id: plan-app
+        name: Has the app image changed?
+        env:
+          GHCR_USER: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: .github/scripts/image_plan.sh "${APP_IMAGE}" "${RUNNER_TEMP}/app-context" >> "${GITHUB_OUTPUT}"
+      - id: plan-sandbox
+        name: Has the sandbox image changed?
+        env:
+          GHCR_USER: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: .github/scripts/image_plan.sh "${SANDBOX_IMAGE}" "${RUNNER_TEMP}/sandbox-context" >> "${GITHUB_OUTPUT}"
+
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        if: steps.plan-app.outputs.build == 'true' || steps.plan-sandbox.outputs.build == 'true'
       - name: Log in to GHCR
-        if: env.PUSH == 'true'
+        if: env.PUSH == 'true' && (steps.plan-app.outputs.build == 'true' || steps.plan-sandbox.outputs.build == 'true')
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # Tags: sha-<short> always; main + latest on main; 1.2.3 and 1.2 for a v1.2.3 tag;
-      # pr-<n> for pull requests (built, never pushed).
+      # Tags: ctx-<content hash> and sha-<commit> on every published build; main + latest
+      # on main; 1.2.3 and 1.2 for a v1.2.3 tag; pr-<n> for pull requests (never pushed).
       - id: meta-app
+        if: steps.plan-app.outputs.build == 'true'
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ${{ env.APP_IMAGE }}
           tags: |
+            type=raw,value=ctx-${{ steps.plan-app.outputs.hash }}
             type=sha,prefix=sha-,format=short
             type=ref,event=branch
             type=ref,event=pr
@@ -149,11 +201,14 @@ jobs:
           labels: |
             org.opencontainers.image.title=kubeagent-app
             org.opencontainers.image.description=KubeAgent trusted application (api, coordinator, brain)
+            io.kubeagent.context-hash=${{ steps.plan-app.outputs.hash }}
       - id: meta-sandbox
+        if: steps.plan-sandbox.outputs.build == 'true'
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ${{ env.SANDBOX_IMAGE }}
           tags: |
+            type=raw,value=ctx-${{ steps.plan-sandbox.outputs.hash }}
             type=sha,prefix=sha-,format=short
             type=ref,event=branch
             type=ref,event=pr
@@ -163,10 +218,12 @@ jobs:
           labels: |
             org.opencontainers.image.title=kubeagent-sandbox
             org.opencontainers.image.description=KubeAgent untrusted Python sandbox
+            io.kubeagent.context-hash=${{ steps.plan-sandbox.outputs.hash }}
 
-      # Build into the local Docker image store first and smoke-test, then push the same
-      # build (from the cache) only if the smoke tests passed.
+      # Each changed image: build into the local Docker image store, smoke-test, then push
+      # the same build (from the cache) only if its smoke test passed.
       - name: Build app image
+        if: steps.plan-app.outputs.build == 'true'
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: ${{ runner.temp }}/app-context
@@ -175,31 +232,17 @@ jobs:
           tags: kubeagent-app:ci
           cache-from: type=gha,scope=app
           cache-to: type=gha,mode=max,scope=app,ignore-error=true
-      - name: Build sandbox image
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: docker
-          file: docker/sandbox.Dockerfile
-          platforms: linux/amd64
-          load: true
-          tags: kubeagent-sandbox:ci
-          cache-from: type=gha,scope=sandbox
-          cache-to: type=gha,mode=max,scope=sandbox,ignore-error=true
-      - name: Smoke-test images
+      - name: Smoke-test app image
+        if: steps.plan-app.outputs.build == 'true'
         run: |
-          # App: every role's modules import, the CLI starts, kubectl is bundled, non-root.
+          # Every role's modules import, the CLI starts, kubectl is bundled, non-root.
           docker run --rm --entrypoint python kubeagent-app:ci -c \
             "import kubeagent.app, kubeagent.api.app, kubeagent.brain.worker, kubeagent.runtime.controller, kubeagent.ui.page"
           docker run --rm kubeagent-app:ci --help
           docker run --rm --entrypoint kubectl kubeagent-app:ci version --client
           test "$(docker run --rm --entrypoint id kubeagent-app:ci -u)" = 10002
-          # Sandbox: non-root uid 10001, the tools the agent's policy runs are present.
-          test "$(docker run --rm kubeagent-sandbox:ci id -u)" = 10001
-          docker run --rm kubeagent-sandbox:ci python -m pytest --version
-          docker run --rm kubeagent-sandbox:ci git --version
-
       - name: Push app image
-        if: env.PUSH == 'true'
+        if: env.PUSH == 'true' && steps.plan-app.outputs.build == 'true'
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: ${{ runner.temp }}/app-context
@@ -208,26 +251,49 @@ jobs:
           tags: ${{ steps.meta-app.outputs.tags }}
           labels: ${{ steps.meta-app.outputs.labels }}
           cache-from: type=gha,scope=app
-      - name: Push sandbox image
-        if: env.PUSH == 'true'
+
+      - name: Build sandbox image
+        if: steps.plan-sandbox.outputs.build == 'true'
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
-          context: docker
-          file: docker/sandbox.Dockerfile
+          context: ${{ runner.temp }}/sandbox-context
+          platforms: linux/amd64
+          load: true
+          tags: kubeagent-sandbox:ci
+          cache-from: type=gha,scope=sandbox
+          cache-to: type=gha,mode=max,scope=sandbox,ignore-error=true
+      - name: Smoke-test sandbox image
+        if: steps.plan-sandbox.outputs.build == 'true'
+        run: |
+          # Non-root uid 10001, the tools the agent's policy runs are present.
+          test "$(docker run --rm kubeagent-sandbox:ci id -u)" = 10001
+          docker run --rm kubeagent-sandbox:ci python -m pytest --version
+          docker run --rm kubeagent-sandbox:ci git --version
+      - name: Push sandbox image
+        if: env.PUSH == 'true' && steps.plan-sandbox.outputs.build == 'true'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ${{ runner.temp }}/sandbox-context
           platforms: linux/amd64
           push: true
           tags: ${{ steps.meta-sandbox.outputs.tags }}
           labels: ${{ steps.meta-sandbox.outputs.labels }}
           cache-from: type=gha,scope=sandbox
+
       - name: Summary
         if: always()
         env:
+          APP_BUILD: ${{ steps.plan-app.outputs.build }}
+          APP_HASH: ${{ steps.plan-app.outputs.hash }}
           APP_TAGS: ${{ steps.meta-app.outputs.tags }}
+          SANDBOX_BUILD: ${{ steps.plan-sandbox.outputs.build }}
+          SANDBOX_HASH: ${{ steps.plan-sandbox.outputs.hash }}
           SANDBOX_TAGS: ${{ steps.meta-sandbox.outputs.tags }}
         run: |
           {
-            echo "### Images (pushed: ${PUSH})"
-            echo '```'
-            printf '%s\n%s\n' "${APP_TAGS}" "${SANDBOX_TAGS}"
-            echo '```'
+            echo "### Images (push event: ${PUSH})"
+            echo "| Image | Context hash | Built | Tags |"
+            echo "|---|---|---|---|"
+            echo "| kubeagent-app | ${APP_HASH} | ${APP_BUILD} | ${APP_TAGS//$'\n'/ } |"
+            echo "| kubeagent-sandbox | ${SANDBOX_HASH} | ${SANDBOX_BUILD} | ${SANDBOX_TAGS//$'\n'/ } |"
           } >> "${GITHUB_STEP_SUMMARY}"
