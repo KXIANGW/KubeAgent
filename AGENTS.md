@@ -35,6 +35,7 @@
 - 僅 Python coding workload；單頁 Gradio + FastAPI，只含任務輸入、對話式 Agent 回覆、Tool Call Log、安全事件、Actor Status，以及使用者自己 workspace 的檔案面板（2026-12-07 使用者決定：列出、開啟、編輯、上傳、下載；寫入必須經由該 Actor 執行並提交 recovery point）。不要做 Settings、IDE、Dashboard。
 - 不保存 RAM、process、rootfs，不支援背景程序、持續 REPL 或 transparent migration。只恢復已提交的 workflow/workspace recovery point。
 - 每次跨 Actor 分配皆用乾淨 Pod；第一版不重用舊 Pod，也不預建 warm pool。使用受限的 Python 工具，不直接允許任意 shell 字串。
+- 2026-12-09 使用者決定：branch `feat/target-architecture` 依 PROJECT_SPEC §15 實作目標架構（前端／Coordinator／Agent 大腦分開、Sandbox Pool＋warm pool、sandbox 執行程式通道）；備用 Pod 仍是從未租用的乾淨 Pod、只用一次。`main` 維持上述 MVP 規則與 Demo 版本。
 - Argo CD、Skaffold、Prometheus/Grafana、GitHub Actions/GHCR、Warm Pool、Autoscaling 都是最後有時間才做的延伸功能。不可阻擋 MVP。
 
 ## 4. Git workflow — MUST FOLLOW

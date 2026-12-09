@@ -1,5 +1,7 @@
 # Worker 執行容量的後續設計
 
+2026-12-09 使用者選定方案一（Warm Pool），併入目標架構於 branch `feat/target-architecture` 實作（[PROJECT_SPEC §15.2](PROJECT_SPEC.md#152-sandbox-poolwarm-pool)、IMPLEMENTATION_PLAN T1）；方案二不採用。以下為當初的評估。
+
 這兩個方案屬於 P8 延後評估項目。等主要功能與 Demo 驗收穩定後，再依實測決定是否採納。比較基準是目前按需建立乾淨 gVisor Pod 的設計。KubeAgent 以 PostgreSQL 的 slot 限制執行容量，並從已提交的 LangGraph checkpoint 與 RustFS workspace archive 接續 Actor。[現行分配與容量規格](PROJECT_SPEC.md#6-persistence-and-scheduling-model)
 
 ## 方案一　預建乾淨 Pod（Warm Pool）

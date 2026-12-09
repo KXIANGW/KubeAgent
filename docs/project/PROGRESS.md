@@ -12,6 +12,7 @@
 - LLM：`config/kubeagent.yaml` 的 `llm.use` 選擇模型，key 放在 `.env`；anthropic adapter 尚未實測。
 - Blocker：無。
 - 下一步：12/07 已完整排練一次（5 個 Demo + node pause 全部通過）；Demo 前照 [docs/guide/demo.md](../guide/demo.md) 由使用者在 UI 上再排練一次。app 部署進 cluster 延到 Demo 之後。有時間再做 50 MiB、重複實驗、OOM 測試。
+- 目標架構（branch `feat/target-architecture`，worktree `../KubeAgent-target`）：12/09 開始，依 PROJECT_SPEC §15 與 IMPLEMENTATION_PLAN T1–T4；`main` 維持 Demo 版本。
 - 最新 commit：`git log -1`。
 
 ## Milestone tracker
@@ -30,6 +31,10 @@
 | P6b Security | VERIFIED（OOM 矩陣 DEFERRED） | `tests/integration/test_p6b_security.py` 1 passed（agent 工具路徑 + trusted verifier + positive control）；全套 188 passed | `feat: verify sandbox isolation and command policies` |
 | P7 Evaluation | VERIFIED（核心實驗；5/3、50 MiB、Node 矩陣 DEFERRED） | `experiments/*.py` 4 組實測 + `experiments/results/SUMMARY.md`；乾淨重建 cluster 後全套 188 passed + app 3/2 demo E2E | `add: evaluation benchmarks and demo guide` |
 | P8 Optional | DEFERRED | — | — |
+| T1 Sandbox Pool / warm pool | NOT STARTED | — | — |
+| T2 Coordinator / brain split | NOT STARTED | — | — |
+| T3 In-cluster deployment | NOT STARTED | — | — |
+| T4 Sandbox executor channel | NOT STARTED | — | — |
 
 Valid status: NOT STARTED / IN PROGRESS / BLOCKED / VERIFIED / DEFERRED. VERIFIED requires actual core acceptance results (enhancements tracked separately); missing environment or live LLM evidence must be qualified. Commit hash can be filled at the next session or obtained directly from Git log (a commit cannot contain its own final hash). Do not create an extra commit solely to record the current commit hash.
 

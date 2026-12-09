@@ -344,6 +344,50 @@ KubeAgent/
 
 PoC gates：remote Docker/kind permissions；node image/containerd/runsc 相容；kindnet policy enforcement；binary exec tar 傳輸與安全還原；LangGraph explicit checkpoint ID restore 或 §8.4 核准 JSONB recovery；health probe latency/false positive；storage persistence across sandbox node failure。全部尚待實作驗證。無法滿足時先回報，不偷偷替換安全或容錯目標。P0 記錄實際開發機器及 Docker 權限；目前未確認主機。
 
+## 15. Target architecture v3（branch `feat/target-architecture`）
+
+2026-12-09 使用者決定：以「共用大腦＋每個 session 一個 Sandbox Pod＋warm pool」為目標架構，在 `feat/target-architecture` branch 實作；`main` 維持 12/10 Demo 版本。Node 維持 1 control-plane＋2 worker。本節是 branch 的設計依據；與前面章節衝突時，branch 上以本節為準，`main` 仍以前面章節為準。名詞對照：Session＝Actor；Agent 大腦＝AgentRunner；控制（Coordinator）＝RuntimeController；Sandbox Pod＝slot 上的 Pod；租用＝Worker assignment（epoch）。程式識別字沿用 actor/slot，不為改名而改名。
+
+### 15.1 角色與程序
+
+| 角色 | 副本 | 職責 | 權限 |
+|---|---|---|---|
+| 前端／API | 1..N | FastAPI＋Gradio：登入、送任務、對話、檔案面板、事件 | 只有 PG；無 K8s 權限 |
+| 控制 Coordinator | 1 | FIFO 分配、Sandbox Pool、idle 回收、Pod watch、Node Lease/probe、quarantine、啟動核對、處理大腦回報的 job 結果、大腦副本數 | sandbox namespace Pod 建刪查 watch patch、Node/Lease 唯讀、大腦 Deployment scale；有 PG，沒有 S3 與 LLM 憑證 |
+| Agent 大腦 Brain | 1..2 | 從 PG 認領 job（restore／run_task／checkpoint），還原 workspace、驅動 LangGraph、派送工具、提交 recovery point | PG、S3、LLM；工具通道見 15.4；目標無 K8s RBAC |
+| Sandbox Pod | 0..上限 | 不可信 Python 工作區，一個 Pod 只有一個 gVisor sandbox、一次只租給一個 session | 無 SA token、無憑證、PSS restricted |
+
+同一個 image 提供 `python -m kubeagent.app {api,coordinator,brain,serve}`。`serve` 在單一程序內同時跑三個角色（開發與 host 模式），但仍經 PG job 表交接，與分開部署走同一條程式路徑。所有 Actor／slot 狀態轉換只由 Coordinator 執行；大腦只執行 job 並回報結果。
+
+### 15.2 Sandbox Pool（warm pool）
+
+- `sandbox_slots` 是總上限（≤3）；slot state 新增 `WARMING`（備用 Pod 建立中）、`STANDBY`（備用 Pod Ready、從未租用）。FREE 以外的所有狀態都計入上限，同一個 Pod 只計一次。
+- `standby_min`（預設 1，可設 0 讓 Pod 數歸零）：沒有 WAITING 的 allocation 且有 FREE slot 時，補建備用直到達到下限。佇列優先於補建。
+- 分配時優先取 `STANDBY`：在同一個 DB transaction 內把 slot 轉成 RESERVED 並寫入 actor、epoch、assignment；再以 K8s 讀回核對 Pod UID、Ready 與未在刪除中，通過後 patch actor/epoch/assignment labels（僅供觀察；DB 是唯一可信來源），接著照常還原 workspace。核對失敗則刪除該 Pod、走既有 allocation failed／retry。沒有 STANDBY 時沿用按需建立。
+- 備用 Pod 名稱 `ka-standby-s<slot>-<8 hex>`，不帶 session 身分；`/workspace` 必須為空（還原前既有的 EMPTY_CHECK 仍要通過）。Pod 只用一次：租用結束後刪除，不回到備用。
+- 備用 Pod 遺失或 Node 被排除：確認刪除後釋放 slot，無法確認則 quarantine。啟動核對時刪除所有備用 Pod 再依下限重建（fail closed）。
+- 提早回收：有 WAITING allocation 且沒有 FREE／STANDBY slot 時，idle monitor 立即 suspend 閒置最久的 IDLE session（事件 `IDLE_RECLAIM_EARLY`），不等 60 秒。
+- 擺放：沿用 preferred podAntiAffinity 分散與 `excluded_nodes`。兩台 worker 時備用只能和某個租用 Pod 同一台；Demo pause 沒有備用的那台。
+
+### 15.3 Job 表與大腦
+
+- 新表 `brain_jobs`：`job_id` bigserial、`actor_id`、`task_id`、`epoch`、`kind`（restore｜run_task｜checkpoint）、`status`（READY｜CLAIMED｜DONE）、`outcome`（ok｜failed｜sandbox_lost｜stale｜error）、`result` jsonb、`error`、`claimed_by`、`lease_expires_at`、`processed_at`、時間戳。同一 actor＋epoch 同時至多一個未完成 job。
+- 大腦以 `FOR UPDATE SKIP LOCKED` 依 job_id 認領 READY job，設定 `lease_expires_at = now() + job_lease_seconds`（預設 30），每 `job_heartbeat_seconds`（預設 10）續約；`LISTEN kubeagent_jobs` 喚醒，另以 1 秒輪詢備援。
+- 大腦執行前後都做 epoch 檢查（既有 `ctx.is_current`）；結果寫回同一列（status DONE＋outcome），由 Coordinator 消化後設 `processed_at`，再做對應狀態轉換：restore→ASSIGNED 並開始 pending task；run_task→完成任務；checkpoint→刪 Pod 完成 suspend；sandbox_lost→`on_sandbox_lost`；stale→忽略。
+- 大腦失聯：CLAIMED job 的租約到期時，Coordinator 不在同一個 Pod 上重跑（Pod 內可能有未提交的變更或仍在跑的程序），而是當成 sandbox 不可信：`on_sandbox_lost(reason="brain lease expired")` → fence（epoch＋1）→ 新 Pod → 從 recovery point 接續。舊大腦晚到的寫入一律被 epoch 拒絕。
+- Job 粒度是「一個任務」，恢復粒度仍是「一個工具步驟」（每步提交 recovery point），多個大腦副本以任務為單位分攤。
+- 大腦副本數（只在叢集模式）：Coordinator 依未完成 job 數算出 `clamp(ceil(active/brain_jobs_per_replica), brain_min, brain_max)`（預設 1..2），patch 大腦 Deployment 的 scale；縮減時大腦收到 SIGTERM 停止認領、在 grace period 內跑完手上的 job，否則由租約到期接手。
+
+### 15.4 工具通道
+
+- T1–T3：大腦以既有可信 `kubectl exec`（固定 argv、binary stdin/stdout、無 TTY）操作 sandbox，叢集模式下大腦暫時需要 sandbox namespace 的 `pods/exec`（揭露為缺口）。
+- T4 目標：sandbox image 內的執行程式（stdlib HTTP、port 8080、PID 1 下的子程序）提供 `/healthz` 與 `/exec`（argv、stdin、timeout、輸出上限、逾時殺整個 process group 並回報是否確認停止）。每次租用由 Coordinator 產生一次性 token 存在 PG，大腦帶 token 呼叫；Pod 只用一次，執行程式綁定第一個通過驗證的 token。NetworkPolicy 只放行大腦（與 Coordinator 的 health probe）進入 8080，對外仍全擋。workspace 傳輸沿用相同 tar argv、相同 archive 驗證。完成後大腦移除 `pods/exec`。
+
+### 15.5 部署（T3）
+
+- namespace `kubeagent-system`：三個 Deployment（api、coordinator、brain），各自 ServiceAccount 與最小 RBAC；設定與憑證由腳本從 `.env` 建立 Secret（不進 Git）；PG／RustFS 改用叢集內 Service DNS。UI 以 `kubectl port-forward` 存取。
+- 主機上的 `make serve`（單一程序三角色）保留為開發模式。
+
 ## 14. References (from proposal)
 
 - Agent Substrate (design reference only): https://github.com/agent-substrate/substrate

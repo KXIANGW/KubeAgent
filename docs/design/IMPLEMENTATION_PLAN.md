@@ -255,6 +255,19 @@ P4、P5、P6 刻意分成各自可測的主要方向，以符合階段性 commit
 - Argo CD（`feat: add GitOps deployment workflow`）：versioned tags、狀態相容、safe drain/upgrade 驗證；不把 push image 視為自動 rollout。
 - Prometheus/Grafana（`feat: add runtime metrics and monitoring`）：僅在有時間且 metrics 有價值時。
 
+## T — Target architecture track（branch `feat/target-architecture`）
+
+2026-12-09 使用者要求依目標架構（[PROJECT_SPEC §15](PROJECT_SPEC.md#15-target-architecture-v3branch-feattarget-architecture)）完成專案，在獨立 branch 實作，`main` 保持 Demo 版本。程式可由 Codex 代工，由 Claude Code 驗證與 commit。每個 T 階段獨立驗收、更新 PROGRESS、commit。叢集整合測試不得在 12/10 Demo 前改動 `kubeagent` 叢集上 Demo 用的狀態（image tag、NetworkPolicy、storage 資料）；需要叢集的驗收排在 Demo 之後或經使用者同意。
+
+| Phase | 內容 | 驗收 | Commit |
+|---|---|---|---|
+| T1 | Sandbox Pool：WARMING／STANDBY、備用下限、優先租用備用、提早回收、啟動核對 | FakeKube runtime tests：租用備用省去建立、上限計入所有狀態、`standby_min=0` 歸零、備用遺失／quarantine、提早回收；既有 regression 全過；kind 上量測租用備用的 resume 延遲 | `feat: add sandbox warm pool and early reclaim` |
+| T2 | 角色拆分：`brain_jobs` 表、大腦 worker（認領、續約、LISTEN/NOTIFY）、Coordinator 消化結果與租約到期恢復、`api／coordinator／brain／serve` 進入點 | runtime tests：兩個大腦並行不重複認領、大腦租約到期→fence＋新 Pod＋從 RP 接續、晚到結果被拒；既有 regression 全過；host 模式三個程序分開跑完一個任務 | `feat: split coordinator and agent brain over a job queue` |
+| T3 | 容器化部署：app image、三個 Deployment、ServiceAccount／RBAC、Secret 腳本、叢集內 DNS、大腦副本數調整 | 叢集內跑完 Demo 1–5 與 node pause；大腦 1→2→1；`kubectl auth can-i` 驗證權限邊界 | `feat: deploy coordinator, brain and api into the cluster` |
+| T4 | Sandbox 執行程式＋token＋NetworkPolicy 只放行大腦；大腦移除 `pods/exec` | P6b 安全測試改走新通道仍通過；sandbox 互連與對外仍被擋；token 錯誤或舊 epoch 被拒 | `feat: reach sandboxes through an authenticated executor` |
+
+---
+
 ## Final MVP checklist
 
 - [ ] P0：repository / preflight / dependency lock
