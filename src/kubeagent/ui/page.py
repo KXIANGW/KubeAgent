@@ -277,9 +277,12 @@ def status_markdown(s: dict[str, Any]) -> str:
              f"lease epoch {s['lease_epoch']}"]
     if s["queue_position"]:
         lines.append(f"- Waiting for a sandbox slot: queue position {s['queue_position']}")
+    pool = s["pool"]
+    lines.append(f"- Sandbox pool: {pool['standby']} standby, {pool['warming']} warming")
     if s["idle_seconds"] is not None:
+        reclaim = ", sooner if a task needs this slot" if s["idle_reclaim_when_queued"] else ""
         lines.append(f"- Idle for {s['idle_seconds']:.0f}s "
-                     f"(suspend after {s['idle_timeout_seconds']:.0f}s)")
+                     f"(suspend after {s['idle_timeout_seconds']:.0f}s{reclaim})")
     lines.append(f"- Committed recovery point: {s['current_recovery_point_id'] or 'none'}; "
                  f"recovery attempts: {s['recovery_attempts']}")
     task = s["latest_task"]

@@ -44,6 +44,8 @@ sandbox:
   slots: 2                      # default 2, max 3
   runtime: gvisor               # gvisor (target) | runc (baseline only)
 
+standby_min: 1                 # Prewarm clean, single-use Pods while the queue is empty.
+idle_reclaim_when_queued: true
 idle_timeout_seconds: 60
 tool_timeout_seconds: 60
 

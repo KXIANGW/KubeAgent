@@ -22,7 +22,7 @@ def make_controller(pg_url):
 
     def factory(actors=3, slots=2, kube=None, runner=None, start=True, **kw):
         settings = load_settings(actor_count=actors, sandbox_slots=slots,
-                                 allocation_timeout_seconds=5)
+                                 allocation_timeout_seconds=5, idle_reclaim_when_queued=False)
         db = Database(pg_url, max_size=20)
         ctl = RuntimeController(settings, db, kube or FakeKube(), runner or GatedRunner(),
                                 delete_confirm_timeout=1.0, loop_interval=0.05, **kw)

@@ -26,6 +26,8 @@ class TaskStatus(StrEnum):
 
 class SlotState(StrEnum):
     FREE = "FREE"
+    WARMING = "WARMING"
+    STANDBY = "STANDBY"
     RESERVED = "RESERVED"
     ASSIGNED = "ASSIGNED"
     RELEASING = "RELEASING"

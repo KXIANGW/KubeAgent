@@ -86,6 +86,8 @@ class Settings(BaseSettings):
     # --- Capacity (Actors are per-user identities; slots are execution capacity) ---
     actor_count: int = Field(default=3, ge=1, le=HARD_MAX_ACTORS)
     sandbox_slots: int = Field(default=2, ge=1, le=HARD_MAX_SANDBOX_SLOTS)
+    standby_min: int = Field(default=0, ge=0, le=HARD_MAX_SANDBOX_SLOTS)
+    idle_reclaim_when_queued: bool = True
     max_concurrent_tasks_per_actor: int = Field(default=MAX_CONCURRENT_TASKS_PER_ACTOR)
 
     # --- Lifecycle timing ---
@@ -197,6 +199,8 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _cross_field_checks(self) -> Settings:
+        if self.standby_min > self.sandbox_slots:
+            raise ValueError("standby_min exceeds sandbox_slots")
         if parse_cpu_millicores(self.sandbox_cpu_request) > parse_cpu_millicores(
             self.sandbox_cpu_limit
         ):

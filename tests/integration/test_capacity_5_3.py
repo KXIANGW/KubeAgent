@@ -25,7 +25,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.db]
 
 def test_five_actors_three_slots(pg_url):
     settings = project_test_settings(actor_count=5, sandbox_slots=3,
-                             idle_timeout_seconds=5,
+                             idle_timeout_seconds=5, idle_reclaim_when_queued=False,
                              s3_bucket=f"kubeagent-t-{secrets.token_hex(4)}")
     db = Database(pg_url, max_size=30)
     store = ObjectStore(settings)

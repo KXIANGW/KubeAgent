@@ -19,9 +19,10 @@ pytestmark = pytest.mark.db
 def make(pg_url):
     made = []
 
-    def factory(actors=3, slots=2, idle=1.0, lifecycle=None):
+    def factory(actors=3, slots=2, idle=1.0, lifecycle=None, early_reclaim=True):
         settings = load_settings(actor_count=actors, sandbox_slots=slots,
-                                 idle_timeout_seconds=idle, allocation_timeout_seconds=5)
+                                 idle_timeout_seconds=idle, allocation_timeout_seconds=5,
+                                 idle_reclaim_when_queued=early_reclaim)
         db = Database(pg_url, max_size=20)
         kw = {"lifecycle": lifecycle} if lifecycle else {}
         ctl = RuntimeController(settings, db, FakeKube(), GatedRunner(),
@@ -86,7 +87,7 @@ def test_running_actor_is_never_idle_suspended(make):
 
 
 def test_waiting_actor_runs_after_idle_release(make):
-    ctl = make(actors=3, slots=2, idle=1.0)
+    ctl = make(actors=3, slots=2, idle=1.0, early_reclaim=False)
     run_to_idle(ctl, 1)
     run_to_idle(ctl, 2)
     ctl.runner.release("actor-user3")

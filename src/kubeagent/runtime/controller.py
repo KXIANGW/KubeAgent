@@ -17,8 +17,10 @@ import logging
 import threading
 import time
 import uuid
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
 import psycopg
@@ -35,13 +37,19 @@ from kubeagent.actor.models import (
 from kubeagent.config import Settings
 from kubeagent.db.database import Database, append_event, jsonb
 from kubeagent.runtime.pods import (
+    LABEL_ACTOR,
     LABEL_ASSIGNMENT,
+    LABEL_EPOCH,
+    LABEL_POOL,
+    LABEL_SLOT,
+    MANAGED_BY,
     KubeClient,
     KubeUnavailable,
     PodAlreadyExists,
     PodFailed,
     PodRef,
     build_sandbox_pod,
+    lease_labels,
     sandbox_pod_name,
     wait_pod_gone,
     wait_pod_ready,
@@ -102,6 +110,11 @@ class Allocation:
     reason: str
     attempt: int
     task_id: str | None
+    standby_uid: str | None = None
+
+    def is_restoring(self, actor: dict[str, Any]) -> bool:
+        return (actor["status"] == A.RESTORING and actor["lease_epoch"] == self.epoch
+                and actor["assignment_id"] == self.assignment_id)
 
 
 class RuntimeController:
@@ -132,8 +145,9 @@ class RuntimeController:
         self._stop = threading.Event()
         self._wake = threading.Event()
         self._thread: threading.Thread | None = None
-        self._inflight: set[str] = set()
+        self._inflight: Counter[str] = Counter()
         self._inflight_lock = threading.Lock()
+        self._early_reclaim = threading.Lock()
         self._pod_check = threading.Event()  # set by the Pod watch to force a relist
         self._last_relist = 0.0
         self._api_down = False
@@ -424,22 +438,27 @@ class RuntimeController:
         self.quarantine_tick()
         self.pod_monitor_tick()
         self.idle_tick()
+        self.pool_tick()
         for hook in self.tick_hooks:
             hook()
 
-    def _submit_job(self, actor_id: str, fn: Any, *args: Any) -> None:
-        with self._inflight_lock:
-            self._inflight.add(actor_id)
+    def _submit_job(self, actor_id: str | None, fn: Any, *args: Any) -> None:
+        if actor_id is not None:
+            with self._inflight_lock:
+                self._inflight[actor_id] += 1
 
         def job() -> None:
             try:
                 fn(*args)
             except Exception:
-                log.exception("job for %s failed", actor_id)
+                log.exception("%s failed for %s", fn.__name__, actor_id or "sandbox pool")
             finally:
-                with self._inflight_lock:
-                    self._inflight.discard(actor_id)
-                self._wake.set()
+                if actor_id is not None:
+                    with self._inflight_lock:
+                        self._inflight[actor_id] -= 1
+                        if not self._inflight[actor_id]:
+                            del self._inflight[actor_id]
+                    self._wake.set()
 
         self.executor.submit(job)
 
@@ -466,7 +485,9 @@ class RuntimeController:
             actors = conn.execute(
                 "SELECT actor_id, lease_epoch, status, pod_name, pod_uid FROM actors "
                 "WHERE status IN ('RUNNING','IDLE') AND pod_uid IS NOT NULL").fetchall()
-        if not actors:
+            standby = conn.execute(
+                "SELECT * FROM worker_slots WHERE state='STANDBY'").fetchall()
+        if not actors and not standby:
             return []
         try:
             pods = {p.name: p for p in self.kube.list_managed_pods()}
@@ -478,6 +499,18 @@ class RuntimeController:
         if self._api_down:
             self._api_down = False
             self.emit_system("KUBE_API_AVAILABLE", {})
+        for slot in standby:
+            pod = pods.get(slot["pod_name"])
+            if pod is None or pod.uid != slot["pod_uid"]:
+                try:
+                    pod = self.kube.get_pod(slot["pod_name"])
+                except KubeUnavailable:
+                    continue
+            if (pod is None or pod.uid != slot["pod_uid"] or pod.deleting
+                    or pod.phase in ("Failed", "Succeeded") or pod.node in self.excluded_nodes
+                    or pod.reason in ("Terminated", "Error", "OOMKilled", "Completed",
+                                      "ContainerCannotRun")):
+                self._retire_standby(slot)
         lost = []
         for actor in actors:
             key = (actor["actor_id"], actor["lease_epoch"])
@@ -485,6 +518,7 @@ class RuntimeController:
                 continue
             pod = pods.get(actor["pod_name"])
             gone = False
+            replaced = False
             if pod is None or pod.uid != actor["pod_uid"]:
                 try:  # confirm with a direct read before declaring the Pod gone
                     current = self.kube.get_pod(actor["pod_name"])
@@ -492,11 +526,15 @@ class RuntimeController:
                     continue
                 if current is not None and current.uid == actor["pod_uid"]:
                     pod = current
-                else:
+                elif current is None:
                     gone = True
+                else:
+                    replaced = True
             reason = None
             if gone:
                 reason = "pod deleted"
+            elif replaced:
+                reason = "pod UID replaced"
             elif pod.deleting:
                 reason = "pod terminating (not initiated by the controller)"
             elif pod.phase in ("Failed", "Succeeded"):
@@ -540,11 +578,18 @@ class RuntimeController:
         busy = self.busy_actors()
         with self.db.tx() as conn:
             rows = conn.execute(
-                "SELECT actor_id, EXTRACT(EPOCH FROM clock_timestamp() - idle_since) AS idle "
-                "FROM actors WHERE status='IDLE' AND idle_since <= clock_timestamp() - "
-                "make_interval(secs => %s) ORDER BY idle_since",
-                (self.settings.idle_timeout_seconds,)).fetchall()
-        due = [r for r in rows if r["actor_id"] not in busy]
+                "SELECT actor_id, idle_since, EXTRACT(EPOCH FROM clock_timestamp() - idle_since) "
+                "AS idle FROM actors WHERE status='IDLE' ORDER BY idle_since, actor_id").fetchall()
+            available = [r for r in rows if r["actor_id"] not in busy]
+            pressure = (available and self.settings.idle_reclaim_when_queued
+                        and self._waiting_without_capacity(conn))
+        if pressure:
+            if not self._early_reclaim.acquire(blocking=False):
+                return []
+            oldest = available[0]
+            self._submit_job(oldest["actor_id"], self._reclaim_idle, oldest)
+            return [oldest["actor_id"]]
+        due = [r for r in available if r["idle"] >= self.settings.idle_timeout_seconds]
         for row in due:
             self.emit(row["actor_id"], None, None, "IDLE_TIMEOUT",
                       {"idle_seconds": round(float(row["idle"]), 3),
@@ -553,11 +598,122 @@ class RuntimeController:
                              "idle timeout")
         return [r["actor_id"] for r in due]
 
+    @staticmethod
+    def _waiting_without_capacity(conn: psycopg.Connection[Any]) -> int:
+        return conn.execute(
+            "SELECT count(*) AS waiting FROM allocation_queue WHERE status='WAITING' "
+            "AND NOT EXISTS (SELECT 1 FROM worker_slots WHERE state IN "
+            "('FREE','WARMING','STANDBY'))").fetchone()["waiting"]
+
+    def _reclaim_idle(self, row: dict[str, Any]) -> None:
+        try:
+            self.suspend_actor(row["actor_id"], "waiting allocation", idle_since=row["idle_since"])
+        finally:
+            self._early_reclaim.release()
+
     def busy_actors(self) -> set[str]:
         with self._inflight_lock:
             return set(self._inflight)
 
     # ------------------------------------------------------------------ scheduling
+
+    def pool_tick(self) -> None:
+        """Reserve unused capacity for never-leased Pods, behind all waiting requests."""
+        for _ in range(self.settings.standby_min):
+            with self.db.tx() as conn:
+                # Serialize reservations with queue writers. Yield immediately if the
+                # scheduler or an arriving task is already changing the queue.
+                try:
+                    conn.execute("LOCK TABLE allocation_queue IN SHARE ROW EXCLUSIVE MODE NOWAIT")
+                except pg_errors.LockNotAvailable:
+                    return
+                slot = conn.execute(
+                    "SELECT slot_id FROM worker_slots WHERE state='FREE' AND "
+                    "(SELECT count(*) FROM worker_slots WHERE state IN ('WARMING','STANDBY')) "
+                    "< %s AND NOT EXISTS (SELECT 1 FROM allocation_queue WHERE status='WAITING') "
+                    "ORDER BY slot_id LIMIT 1 FOR UPDATE SKIP LOCKED",
+                    (self.settings.standby_min,)).fetchone()
+                if slot is None:
+                    return
+                slot_id = slot["slot_id"]
+                name = f"ka-standby-s{slot_id}-{uuid.uuid4().hex[:8]}"
+                conn.execute("UPDATE worker_slots SET state='WARMING', pod_name=%s, "
+                             "updated_at=now() WHERE slot_id=%s", (name, slot_id))
+            self._submit_job(None, self._warm_slot, slot_id, name)
+
+    def _warm_slot(self, slot_id: int, name: str) -> None:
+        uid = None
+        try:
+            manifest = build_sandbox_pod(self.settings, name=name, slot_id=slot_id,
+                                         exclude_nodes=tuple(self.excluded_nodes))
+            uid = self.kube.create_pod(manifest).uid
+            pod = wait_pod_ready(self.kube, name, self.settings.allocation_timeout_seconds)
+            if pod.uid != uid or pod.node is None or pod.node in self.excluded_nodes:
+                raise PodFailed("standby Pod replaced or on an ineligible node")
+            with self.db.tx() as conn:
+                published = conn.execute(
+                    "UPDATE worker_slots SET state='STANDBY', pod_uid=%s, node_name=%s, "
+                    "updated_at=now() WHERE slot_id=%s AND state='WARMING' AND pod_name=%s",
+                    (uid, pod.node, slot_id, name)).rowcount
+            if published:
+                self._pod_check.set()
+                self._wake.set()
+            else:
+                self._delete_and_confirm(name, uid)
+            return
+        except (PodFailed, PodAlreadyExists, KubeUnavailable, TimeoutError) as exc:
+            log.warning("standby creation failed for %s: %s", name, exc)
+        self._clean_pool_slot(slot_id, name, uid, SlotState.WARMING)
+
+    def _retire_standby(self, slot: dict[str, Any]) -> None:
+        # Claim cleanup before any Kubernetes I/O so a scheduler cannot lease the Pod.
+        with self.db.tx() as conn:
+            claimed = conn.execute(
+                "UPDATE worker_slots SET state='RELEASING', updated_at=now() WHERE slot_id=%s "
+                "AND state='STANDBY' AND pod_name=%s AND pod_uid=%s",
+                (slot["slot_id"], slot["pod_name"], slot["pod_uid"])).rowcount
+        if claimed:
+            self._submit_job(None, self._clean_pool_slot, slot["slot_id"], slot["pod_name"],
+                             slot["pod_uid"], SlotState.RELEASING)
+
+    def _delete_pool_pod(self, slot_id: int, name: str, uid: str | None) -> bool:
+        """A same-name replacement occupies capacity but is not ours to delete."""
+        try:
+            pod = self.kube.get_pod(name)
+            if pod is None:
+                return True
+            if uid is None:  # ambiguous create: verify the reservation before deleting
+                if not self._matches_standby(pod, slot_id):
+                    return False
+            elif pod.uid != uid:
+                return False
+            return self._delete_and_confirm(name, pod.uid)
+        except KubeUnavailable:
+            return False
+
+    @staticmethod
+    def _matches_standby(pod: PodRef, slot_id: int) -> bool:
+        return (pod.labels.get(LABEL_POOL) == "standby"
+                and pod.labels.get(LABEL_SLOT) == str(slot_id)
+                and {LABEL_ACTOR, LABEL_EPOCH, LABEL_ASSIGNMENT}.isdisjoint(pod.labels)
+                and pod.labels.get("app.kubernetes.io/managed-by") == MANAGED_BY)
+
+    def _clean_pool_slot(self, slot_id: int, name: str, uid: str | None,
+                         state: SlotState) -> None:
+        gone = self._delete_pool_pod(slot_id, name, uid)
+        with self.db.tx() as conn:
+            current = conn.execute(
+                "SELECT 1 FROM worker_slots WHERE slot_id=%s AND state=%s AND pod_name=%s "
+                "FOR UPDATE", (slot_id, state, name)).fetchone()
+            if current:
+                if gone:
+                    self._free_slot(conn, slot_id)
+                else:
+                    conn.execute("UPDATE worker_slots SET pod_uid=%s WHERE slot_id=%s",
+                                 (uid, slot_id))
+                    self._quarantine_slot(conn, slot_id, "standby deletion unconfirmed")
+        if state == SlotState.RELEASING:
+            self._wake.set()
 
     def scheduler_tick(self) -> list[Allocation]:
         allocations = []
@@ -568,33 +724,38 @@ class RuntimeController:
 
     def _reserve_next(self) -> Allocation | None:
         with self.db.tx() as conn:
-            head = conn.execute(
-                "SELECT * FROM allocation_queue WHERE status='WAITING' "
-                "ORDER BY enqueued_at, queue_id LIMIT 1 FOR UPDATE SKIP LOCKED").fetchone()
-            if head is None:
-                return None
             try:
+                head = conn.execute(
+                    "SELECT * FROM allocation_queue WHERE status='WAITING' "
+                    "ORDER BY enqueued_at, queue_id LIMIT 1 FOR UPDATE NOWAIT").fetchone()
+                if head is None:
+                    return None
                 actor = conn.execute(
                     "SELECT * FROM actors WHERE actor_id=%s FOR UPDATE NOWAIT",
                     (head["actor_id"],)).fetchone()
             except pg_errors.LockNotAvailable:
                 return None  # strict FIFO: retry the same head on the next tick
             slot = conn.execute(
-                "SELECT * FROM worker_slots WHERE state='FREE' ORDER BY slot_id "
+                "SELECT * FROM worker_slots WHERE state IN ('STANDBY','FREE') "
+                "ORDER BY (state='STANDBY') DESC, slot_id "
                 "LIMIT 1 FOR UPDATE SKIP LOCKED").fetchone()
             if slot is None:
                 return None
             epoch = actor["lease_epoch"] + 1
             assignment_id = uuid.uuid4().hex[:16]
-            pod_name = sandbox_pod_name(actor["actor_id"], epoch)
+            standby = slot["state"] == SlotState.STANDBY
+            pod_name = slot["pod_name"] if standby else sandbox_pod_name(actor["actor_id"], epoch)
+            pod_uid = slot["pod_uid"] if standby else None
+            node_name = slot["node_name"] if standby else None
             conn.execute(
                 "UPDATE worker_slots SET state='RESERVED', actor_id=%s, assignment_id=%s, "
-                "lease_epoch=%s, pod_name=%s, pod_uid=NULL, node_name=NULL, note=NULL, "
+                "lease_epoch=%s, pod_name=%s, pod_uid=%s, node_name=%s, note=NULL, "
                 "updated_at=now() WHERE slot_id=%s",
-                (actor["actor_id"], assignment_id, epoch, pod_name, slot["slot_id"]))
+                (actor["actor_id"], assignment_id, epoch, pod_name, pod_uid, node_name,
+                 slot["slot_id"]))
             self._set_status(conn, actor, A.RESTORING, f"reserved slot {slot['slot_id']}",
                              lease_epoch=epoch, assignment_id=assignment_id, pod_name=pod_name,
-                             pod_uid=None, node_name=None)
+                             pod_uid=pod_uid, node_name=node_name)
             conn.execute(
                 "UPDATE allocation_queue SET status='ALLOCATING', attempt=attempt+1, "
                 "updated_at=clock_timestamp() WHERE queue_id=%s", (head["queue_id"],))
@@ -604,10 +765,11 @@ class RuntimeController:
                          task_id=head["task_id"], epoch=epoch,
                          payload={"slot_id": slot["slot_id"], "pod_name": pod_name,
                                   "reason": head["reason"], "attempt": head["attempt"] + 1,
-                                  "queue_wait_seconds": float(waited)})
+                                  "queue_wait_seconds": float(waited),
+                                  "source": "standby" if standby else "on_demand"})
             return Allocation(head["queue_id"], actor["actor_id"], slot["slot_id"], epoch,
                               assignment_id, pod_name, head["reason"], head["attempt"] + 1,
-                              head["task_id"])
+                              head["task_id"], pod_uid)
 
     def _create_pod(self, alloc: Allocation) -> PodRef:
         manifest = build_sandbox_pod(self.settings, name=alloc.pod_name,
@@ -637,13 +799,34 @@ class RuntimeController:
                 time.sleep(min(2.0, 0.2 * 2**i))
         raise UnknownPodState(f"cannot determine state of pod {name}")
 
+    def _lock_reservation(self, conn: psycopg.Connection[Any],
+                          alloc: Allocation) -> dict[str, Any] | None:
+        actor = self._lock_actor(conn, alloc.actor_id)
+        if alloc.is_restoring(actor) and conn.execute(
+                "SELECT 1 FROM worker_slots WHERE slot_id=%s AND state='RESERVED' "
+                "AND actor_id=%s AND assignment_id=%s AND lease_epoch=%s AND pod_name=%s "
+                "FOR UPDATE", (alloc.slot_id, alloc.actor_id, alloc.assignment_id, alloc.epoch,
+                               alloc.pod_name)).fetchone():
+            return actor
+        append_event(conn, "STALE_ALLOCATION", actor_id=alloc.actor_id, epoch=alloc.epoch,
+                     payload={"pod": alloc.pod_name})
+        return None
+
     def _provision_and_run(self, alloc: Allocation) -> None:
         started = time.monotonic()
         pod: PodRef | None = None
         try:
-            pod = self._create_pod(alloc)
-            pod = wait_pod_ready(self.kube, alloc.pod_name,
-                                 self.settings.allocation_timeout_seconds)
+            if alloc.standby_uid is not None:
+                self._wake.set()
+                pod = self.kube.get_pod(alloc.pod_name)
+                if (pod is None or pod.uid != alloc.standby_uid or not pod.ready
+                        or pod.phase != "Running" or pod.deleting or pod.node is None
+                        or pod.node in self.excluded_nodes):
+                    raise PodFailed("standby Pod failed lease verification")
+            else:
+                pod = self._create_pod(alloc)
+                pod = wait_pod_ready(self.kube, alloc.pod_name,
+                                     self.settings.allocation_timeout_seconds)
         except UnknownPodState as exc:
             self._allocation_failed(alloc, None, str(exc), confirmed_absent=False)
             return
@@ -651,15 +834,19 @@ class RuntimeController:
             self._allocation_failed(alloc, pod, f"{type(exc).__name__}: {exc}")
             return
         ready_seconds = time.monotonic() - started
+        if alloc.standby_uid is not None:
+            try:
+                self.kube.patch_pod_labels(
+                    pod.name, pod.uid, lease_labels(alloc.actor_id, alloc.assignment_id,
+                                                    alloc.epoch))
+            except Exception as exc:  # labels are observational; the DB owns the lease
+                log.warning("lease label patch failed for %s: %s", pod.name, exc)
+                self.emit(alloc.actor_id, alloc.task_id, alloc.epoch, "POD_LABEL_PATCH_FAILED",
+                          {"pod": pod.name, "pod_uid": pod.uid, "reason": str(exc)[:300]})
 
         with self.db.tx() as conn:
-            actor = self._lock_actor(conn, alloc.actor_id)
-            if actor["lease_epoch"] != alloc.epoch or actor["status"] != A.RESTORING:
-                append_event(conn, "STALE_ALLOCATION", actor_id=alloc.actor_id,
-                             epoch=alloc.epoch, payload={"pod": pod.name})
-                stale = True
-            else:
-                stale = False
+            actor = self._lock_reservation(conn, alloc)
+            if actor is not None:
                 conn.execute(
                     "UPDATE worker_slots SET pod_uid=%s, node_name=%s WHERE slot_id=%s "
                     "AND assignment_id=%s", (pod.uid, pod.node, alloc.slot_id,
@@ -667,12 +854,14 @@ class RuntimeController:
                 conn.execute("UPDATE actors SET pod_uid=%s, node_name=%s WHERE actor_id=%s",
                              (pod.uid, pod.node, alloc.actor_id))
                 actor.update(pod_uid=pod.uid, node_name=pod.node)
-                append_event(conn, "POD_READY", actor_id=alloc.actor_id, epoch=alloc.epoch,
+                append_event(conn, "POD_READY", actor_id=alloc.actor_id, task_id=alloc.task_id,
+                             epoch=alloc.epoch,
                              payload={"pod": pod.name, "pod_uid": pod.uid, "node": pod.node,
                                       "slot_id": alloc.slot_id,
                                       "ready_seconds": round(ready_seconds, 3)})
-        if stale:
-            self._delete_and_confirm(pod.name, pod.uid)
+        if actor is None:
+            if alloc.standby_uid is None:  # a late on-demand create may need cleanup
+                self._delete_and_confirm(pod.name, pod.uid)
             return
 
         # Restore committed workspace/workflow into the clean Pod (P4; no-op before).
@@ -689,10 +878,8 @@ class RuntimeController:
 
         task = None
         with self.db.tx() as conn:
-            actor = self._lock_actor(conn, alloc.actor_id)
-            if actor["lease_epoch"] != alloc.epoch or actor["status"] != A.RESTORING:
-                append_event(conn, "STALE_ALLOCATION", actor_id=alloc.actor_id,
-                             epoch=alloc.epoch, payload={"pod": pod.name})
+            actor = self._lock_reservation(conn, alloc)
+            if actor is None:
                 return
             conn.execute(
                 "UPDATE worker_slots SET state='ASSIGNED', updated_at=now() "
@@ -721,12 +908,18 @@ class RuntimeController:
     def _allocation_failed(self, alloc: Allocation, pod: PodRef | None, reason: str, *,
                            confirmed_absent: bool | None = None) -> None:
         if confirmed_absent is None:
-            confirmed_absent = self._delete_and_confirm(alloc.pod_name, pod.uid if pod else None)
+            if alloc.standby_uid is not None:
+                confirmed_absent = self._delete_pool_pod(alloc.slot_id, alloc.pod_name,
+                                                         alloc.standby_uid)
+            else:
+                confirmed_absent = self._delete_and_confirm(alloc.pod_name,
+                                                            pod.uid if pod else None)
         with self.db.tx() as conn:
             actor = self._lock_actor(conn, alloc.actor_id)
             slot = conn.execute("SELECT * FROM worker_slots WHERE slot_id=%s FOR UPDATE",
                                 (alloc.slot_id,)).fetchone()
-            if slot["assignment_id"] == alloc.assignment_id:
+            if (slot["assignment_id"] == alloc.assignment_id and slot["lease_epoch"] == alloc.epoch
+                    and slot["state"] == SlotState.RESERVED):
                 if confirmed_absent:
                     self._free_slot(conn, alloc.slot_id, f"allocation failed: {reason}"[:200])
                 else:
@@ -736,7 +929,7 @@ class RuntimeController:
                          task_id=alloc.task_id, epoch=alloc.epoch,
                          payload={"reason": reason[:500], "attempt": alloc.attempt,
                                   "pod_cleanup_confirmed": confirmed_absent})
-            if actor["lease_epoch"] != alloc.epoch or actor["status"] != A.RESTORING:
+            if not alloc.is_restoring(actor):
                 return
             self._set_status(conn, actor, A.RECOVERING, "allocation failed",
                              assignment_id=None, pod_name=None, pod_uid=None, node_name=None)
@@ -759,11 +952,17 @@ class RuntimeController:
             self.kube.delete_pod(name, uid)
         except KubeUnavailable:
             return False
-        return wait_pod_gone(self.kube, name, uid,
+        # A same-name replacement still consumes physical capacity.
+        return wait_pod_gone(self.kube, name, None,
                              self.delete_confirm_timeout if timeout is None else timeout)
 
     def exclude_node(self, node: str) -> None:
         self.excluded_nodes.add(node)
+        with self.db.tx() as conn:
+            slots = conn.execute("SELECT * FROM worker_slots WHERE state='STANDBY' "
+                                 "AND node_name=%s", (node,)).fetchall()
+        for slot in slots:
+            self._retire_standby(slot)
 
     def include_node(self, node: str) -> None:
         self.excluded_nodes.discard(node)
@@ -826,7 +1025,8 @@ class RuntimeController:
 
     # ------------------------------------------------------------------ suspend / release
 
-    def suspend_actor(self, actor_id: str, reason: str = "explicit release") -> bool:
+    def suspend_actor(self, actor_id: str, reason: str = "explicit release", *,
+                      idle_since: datetime | None = None) -> bool:
         """IDLE -> CHECKPOINTING -> SUSPENDED; deletes the Pod and frees the slot.
 
         Returns False if the actor is not idle (e.g. a new task won the race).
@@ -839,6 +1039,14 @@ class RuntimeController:
             if actor["status"] != A.IDLE or active:
                 return False
             epoch = actor["lease_epoch"]
+            if idle_since is not None:
+                waiting = self._waiting_without_capacity(conn)
+                if not waiting or actor["idle_since"] != idle_since:
+                    return False
+                elapsed = conn.execute("SELECT EXTRACT(EPOCH FROM clock_timestamp() - "
+                                       "%s::timestamptz) AS s", (idle_since,)).fetchone()["s"]
+                append_event(conn, "IDLE_RECLAIM_EARLY", actor_id=actor_id, epoch=epoch,
+                             payload={"waiting": waiting, "idle_seconds": round(float(elapsed), 3)})
             started = time.monotonic()
             self._set_status(conn, actor, A.CHECKPOINTING, reason)
             conn.execute("UPDATE worker_slots SET state='RELEASING', updated_at=now() "
@@ -897,6 +1105,11 @@ class RuntimeController:
             if actor["lease_epoch"] != epoch or actor["status"] not in HOLDS_WORKER:
                 return
             pod_name, pod_uid = actor["pod_name"], actor["pod_uid"]
+            assignment_id = actor["assignment_id"]
+            if actor["status"] == A.RESTORING:
+                conn.execute("UPDATE allocation_queue SET status='CANCELLED', "
+                             "updated_at=clock_timestamp() WHERE actor_id=%s "
+                             "AND status='ALLOCATING'", (actor_id,))
             # Fence first: new epoch, old worker can no longer commit.
             self._set_status(conn, actor, A.RECOVERING, reason[:200],
                              lease_epoch=epoch + 1, assignment_id=None)
@@ -913,15 +1126,18 @@ class RuntimeController:
                                                               confirm_timeout))
         requeue = False
         with self.db.tx() as conn:
-            if slot:
+            actor = self._lock_actor(conn, actor_id)
+            if actor["status"] != A.RECOVERING or actor["lease_epoch"] != epoch + 1:
+                return
+            if slot and conn.execute(
+                    "SELECT 1 FROM worker_slots WHERE slot_id=%s AND state='RELEASING' "
+                    "AND lease_epoch=%s AND assignment_id=%s FOR UPDATE",
+                    (slot["slot_id"], epoch, assignment_id)).fetchone():
                 if confirmed:
                     self._free_slot(conn, slot["slot_id"], "released after failure")
                 else:
                     self._quarantine_slot(conn, slot["slot_id"],
                                           f"old pod {pod_name} not confirmed stopped")
-            actor = self._lock_actor(conn, actor_id)
-            if actor["status"] != A.RECOVERING or actor["lease_epoch"] != epoch + 1:
-                return
             active = conn.execute(
                 "SELECT task_id FROM tasks WHERE actor_id=%s AND status IN ('PENDING','RUNNING')"
                 " FOR UPDATE", (actor_id,)).fetchone()
@@ -967,10 +1183,13 @@ class RuntimeController:
                     pod = self.kube.get_pod(name)
                 except KubeUnavailable:
                     continue
-                gone = pod is None or (uid is not None and pod.uid != uid)
-                if not gone and not pod.deleting:  # type: ignore[union-attr]
+                gone = pod is None
+                if pod and not pod.deleting and (uid == pod.uid or uid is None):
+                    if (uid is None and name.startswith("ka-standby-")
+                            and not self._matches_standby(pod, row["slot_id"])):
+                        continue
                     try:
-                        self.kube.delete_pod(name, uid)
+                        self.kube.delete_pod(name, pod.uid)
                     except KubeUnavailable:
                         pass
             if gone:
@@ -1038,21 +1257,31 @@ class RuntimeController:
             if slot["state"] == SlotState.FREE:
                 continue
             confirmed = True
+            pod = None
             if slot["pod_name"]:
                 pod = pods.get(slot["pod_name"])
-                confirmed = pod is None or self._delete_and_confirm(pod.name, pod.uid)
-                stats["pods_deleted"] += int(pod is not None)
+                if pod is not None:
+                    # Startup also removes unknown managed Pods (including replacements).
+                    confirmed = self._delete_and_confirm(pod.name, pod.uid)
+                    stats["pods_deleted"] += int(confirmed)
+                else:
+                    # A label selector can miss a Pod. Only a direct 404 confirms absence.
+                    confirmed = wait_pod_gone(self.kube, slot["pod_name"], None, timeout=0)
             with self.db.tx() as conn:
                 if confirmed:
                     self._free_slot(conn, slot["slot_id"], "startup reconcile")
                 else:
+                    if pod is not None:
+                        conn.execute("UPDATE worker_slots SET pod_uid=%s WHERE slot_id=%s",
+                                     (pod.uid, slot["slot_id"]))
                     self._quarantine_slot(conn, slot["slot_id"], "startup: pod not confirmed")
                     stats["slots_quarantined"] += 1
         for name, pod in pods.items():
             if name in known:
                 continue
-            stats["pods_deleted"] += 1
-            if not self._delete_and_confirm(name, pod.uid):
+            if self._delete_and_confirm(name, pod.uid):
+                stats["pods_deleted"] += 1
+            else:
                 with self.db.tx() as conn:
                     free = conn.execute("SELECT slot_id FROM worker_slots WHERE state='FREE' "
                                         "ORDER BY slot_id DESC LIMIT 1 FOR UPDATE").fetchone()
@@ -1061,6 +1290,8 @@ class RuntimeController:
                                      " pod_uid=%s, note='unknown pod at startup' "
                                      "WHERE slot_id=%s", (name, pod.uid, free["slot_id"]))
                         stats["slots_quarantined"] += 1
+                    else:
+                        raise CapacityError(f"no slot available to quarantine unknown pod {name}")
         with self.db.tx() as conn:
             append_event(conn, "CONTROLLER_STARTED", payload=stats)
         return stats

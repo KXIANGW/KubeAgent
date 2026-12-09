@@ -13,7 +13,7 @@ from kubeagent.config import Settings, project_settings
 def project_test_settings(**overrides: object) -> Settings:
     """This checkout's config (YAML + .env) with the deterministic scripted agent:
     tests never call a live LLM, whatever model config/kubeagent.yaml selects."""
-    return project_settings(**{"llm_provider": "scripted", **overrides})
+    return project_settings(**{"llm_provider": "scripted", "standby_min": 0, **overrides})
 
 
 def _admin_url() -> str | None:

@@ -60,8 +60,7 @@ ALTER TABLE tasks ADD COLUMN IF NOT EXISTS payload jsonb;
 
 CREATE TABLE IF NOT EXISTS worker_slots (
     slot_id        integer PRIMARY KEY CHECK (slot_id BETWEEN 1 AND 3),
-    state          text NOT NULL DEFAULT 'FREE' CHECK (state IN (
-                       'FREE', 'RESERVED', 'ASSIGNED', 'RELEASING', 'QUARANTINED')),
+    state          text NOT NULL DEFAULT 'FREE',
     actor_id       text UNIQUE REFERENCES actors(actor_id),
     assignment_id  text UNIQUE,
     lease_epoch    bigint,
@@ -73,6 +72,16 @@ CREATE TABLE IF NOT EXISTS worker_slots (
     updated_at     timestamptz NOT NULL DEFAULT now(),
     CHECK (state <> 'FREE' OR (actor_id IS NULL AND pod_name IS NULL AND assignment_id IS NULL)),
     CHECK (state NOT IN ('RESERVED', 'ASSIGNED') OR actor_id IS NOT NULL)
+);
+
+-- Replace the original inline CHECK on existing installations as well as fresh ones.
+-- The slot table has at most three rows; migrate() serializes this transaction.
+ALTER TABLE worker_slots DROP CONSTRAINT IF EXISTS worker_slots_state_check;
+ALTER TABLE worker_slots ADD CONSTRAINT worker_slots_state_check CHECK (
+    state IN ('FREE', 'WARMING', 'STANDBY', 'RESERVED', 'ASSIGNED', 'RELEASING', 'QUARANTINED')
+    AND (state NOT IN ('WARMING', 'STANDBY') OR
+         (actor_id IS NULL AND assignment_id IS NULL AND lease_epoch IS NULL AND pod_name IS NOT NULL))
+    AND (state <> 'STANDBY' OR (pod_uid IS NOT NULL AND node_name IS NOT NULL))
 );
 
 CREATE TABLE IF NOT EXISTS allocation_queue (

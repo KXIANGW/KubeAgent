@@ -1,8 +1,6 @@
 """Sandbox Pod spec and Kubernetes API access for the runtime controller.
 
-Every assignment gets a clean Pod with a deterministic name derived from the Actor and
-its lease epoch, so an ambiguous create can be resolved by looking the name up instead
-of blindly creating a second Pod. Pods are never reused across assignments.
+Each Pod name is reserved before creation. Pods are never reused across assignments.
 """
 
 from __future__ import annotations
@@ -10,7 +8,7 @@ from __future__ import annotations
 import threading
 import time
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Protocol
 
 from kubeagent.config import Settings
@@ -21,6 +19,7 @@ LABEL_ACTOR = "kubeagent.io/actor"
 LABEL_ASSIGNMENT = "kubeagent.io/assignment"
 LABEL_EPOCH = "kubeagent.io/epoch"
 LABEL_SLOT = "kubeagent.io/slot"
+LABEL_POOL = "kubeagent.io/pool"
 CONTAINER = "sandbox"
 
 
@@ -52,13 +51,18 @@ def sandbox_pod_name(actor_id: str, epoch: int) -> str:
     return f"ka-{actor_id}-e{epoch}"
 
 
+def lease_labels(actor_id: str, assignment_id: str, epoch: int) -> dict[str, str]:
+    return {LABEL_ACTOR: actor_id, LABEL_ASSIGNMENT: assignment_id,
+            LABEL_EPOCH: str(epoch), LABEL_POOL: "leased"}
+
+
 def build_sandbox_pod(
     settings: Settings,
     *,
     name: str,
-    actor_id: str,
-    assignment_id: str,
-    epoch: int,
+    actor_id: str | None = None,
+    assignment_id: str | None = None,
+    epoch: int | None = None,
     slot_id: int,
     exclude_nodes: tuple[str, ...] = (),
 ) -> dict[str, Any]:
@@ -67,6 +71,12 @@ def build_sandbox_pod(
     ``exclude_nodes``: nodes the failure detector suspects/confirmed failed; the
     replacement sandbox must not be scheduled there (required node affinity).
     """
+    if actor_id is None and assignment_id is None and epoch is None:
+        labels = {LABEL_POOL: "standby"}
+    elif actor_id is not None and assignment_id is not None and epoch is not None:
+        labels = lease_labels(actor_id, assignment_id, epoch)
+    else:
+        raise ValueError("a leased Pod requires actor, assignment and epoch")
     spec: dict[str, Any] = {
         "automountServiceAccountToken": False,
         "enableServiceLinks": False,
@@ -148,9 +158,7 @@ def build_sandbox_pod(
             "labels": {
                 "app.kubernetes.io/name": SANDBOX_APP,
                 "app.kubernetes.io/managed-by": MANAGED_BY,
-                LABEL_ACTOR: actor_id,
-                LABEL_ASSIGNMENT: assignment_id,
-                LABEL_EPOCH: str(epoch),
+                **labels,
                 LABEL_SLOT: str(slot_id),
             },
         },
@@ -171,6 +179,8 @@ class KubeClient(Protocol):
 
     def list_managed_pods(self) -> list[PodRef]: ...
 
+    def patch_pod_labels(self, name: str, uid: str, labels: dict[str, str]) -> None: ...
+
 
 def wait_pod_ready(kube: KubeClient, name: str, timeout: float, poll: float = 0.25) -> PodRef:
     deadline = time.monotonic() + timeout
@@ -178,10 +188,10 @@ def wait_pod_ready(kube: KubeClient, name: str, timeout: float, poll: float = 0.
         pod = kube.get_pod(name)
         if pod is None:
             raise PodFailed(f"pod {name} disappeared before becoming ready")
-        if pod.ready and pod.phase == "Running":
-            return pod
         if pod.phase in ("Failed", "Succeeded") or pod.deleting:
             raise PodFailed(f"pod {name} terminal: phase={pod.phase} reason={pod.reason}")
+        if pod.ready and pod.phase == "Running":
+            return pod
         if pod.reason in ("ErrImagePull", "ImagePullBackOff", "CreateContainerConfigError",
                           "CreateContainerError", "InvalidImageName"):
             raise PodFailed(f"pod {name} cannot start: {pod.reason}")
@@ -311,6 +321,15 @@ class RealKube:
             raise KubeUnavailable(str(exc)) from exc
         return [_pod_ref(p) for p in pods.items]
 
+    def patch_pod_labels(self, name: str, uid: str, labels: dict[str, str]) -> None:
+        # The immutable UID in a merge patch prevents modifying a same-name replacement.
+        try:
+            self.api.patch_namespaced_pod(
+                name, self.namespace, {"metadata": {"uid": uid, "labels": labels}},
+                _content_type="application/merge-patch+json", _request_timeout=self.timeout)
+        except Exception as exc:
+            raise KubeUnavailable(f"could not label pod {name}: {exc}") from exc
+
     def node_lease_ages(self) -> dict[str, float]:
         """Seconds since each Node Lease was renewed (kube-node-lease namespace)."""
         from datetime import UTC, datetime
@@ -399,8 +418,8 @@ class FakeKube:
                      .get("nodeSelectorTerms", [])):
             for expr in term["matchExpressions"]:
                 excluded.update(expr["values"])
-        candidates = [n for n in self.nodes if n not in excluded] or list(self.nodes)
-        node = candidates[len(self.created) % len(candidates)]
+        candidates = [n for n in self.nodes if n not in excluded]
+        node = candidates[len(self.created) % len(candidates)] if candidates else None
         self.manifests[name] = manifest
         ref = PodRef(name, str(uuid.uuid4()), node, "Pending", False,
                      dict(manifest["metadata"]["labels"]))
@@ -416,7 +435,7 @@ class FakeKube:
             pod = self.pods.get(name)
             if pod is None:
                 return None
-            if (not pod.ready and not pod.deleting and pod.phase == "Pending"
+            if (pod.node and not pod.ready and not pod.deleting and pod.phase == "Pending"
                     and time.monotonic() - self._created_at[name] >= self.ready_delay):
                 pod = PodRef(pod.name, pod.uid, pod.node, "Running", True, pod.labels)
                 self.pods[name] = pod
@@ -441,6 +460,13 @@ class FakeKube:
             if self.unavailable:
                 raise KubeUnavailable("fake API unavailable")
             return list(self.pods.values())
+
+    def patch_pod_labels(self, name: str, uid: str, labels: dict[str, str]) -> None:
+        with self._lock:
+            pod = self.pods.get(name)
+            if self.unavailable or pod is None or pod.uid != uid:
+                raise KubeUnavailable(f"could not label pod {name} with UID {uid}")
+            self.pods[name] = replace(pod, labels={**pod.labels, **labels})
 
     # test helpers
     def kill(self, name: str) -> None:

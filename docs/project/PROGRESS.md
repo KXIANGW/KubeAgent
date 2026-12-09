@@ -31,7 +31,7 @@
 | P6b Security | VERIFIED（OOM 矩陣 DEFERRED） | `tests/integration/test_p6b_security.py` 1 passed（agent 工具路徑 + trusted verifier + positive control）；全套 188 passed | `feat: verify sandbox isolation and command policies` |
 | P7 Evaluation | VERIFIED（核心實驗；5/3、50 MiB、Node 矩陣 DEFERRED） | `experiments/*.py` 4 組實測 + `experiments/results/SUMMARY.md`；乾淨重建 cluster 後全套 188 passed + app 3/2 demo E2E | `add: evaluation benchmarks and demo guide` |
 | P8 Optional | DEFERRED | — | — |
-| T1 Sandbox Pool / warm pool | NOT STARTED | — | — |
+| T1 Sandbox Pool / warm pool | VERIFIED（FakeKube＋真實 kind 冒煙；完整 Demo 與恢復延遲量測併入 T2 後的 host 驗證） | `tests/runtime/test_sandbox_pool.py` 23 passed；全套 223 passed、ruff 通過；`experiments/pool_smoke.py`（gVisor、namespace `kubeagent-sandbox-t`、暫時 DB）2 次：備用 Pod 就緒 1.21/1.01 s、租用備用 `ready_seconds` 0.002/0.004 s 且 Pod UID 相同、lease label patch 成功、補建、Pod 數 ≤ 2、閒置回收後依下限重建 1 個備用 | `feat: add sandbox warm pool and early reclaim` |
 | T2 Coordinator / brain split | NOT STARTED | — | — |
 | T3 In-cluster deployment | NOT STARTED | — | — |
 | T4 Sandbox executor channel | NOT STARTED | — | — |
@@ -317,3 +317,10 @@ Valid status: NOT STARTED / IN PROGRESS / BLOCKED / VERIFIED / DEFERRED. VERIFIE
 ## Known decisions / constraints
 
 See AGENTS.md and PROJECT_SPEC.md. No Redis, no Substrate Runtime, no Go, no process snapshot. 3 default / 5 max Actors, 2 default / 3 max sandbox slots, 60s idle. Optional CI/CD/monitoring last. Keep all core decisions in SPEC; do not fork contradictory instructions here.
+
+### 2026-12-09 — T1 Sandbox Pool / warm pool — Claude Code + Codex（branch `feat/target-architecture`）
+
+- 實作：Codex（`codex exec`，gpt-6.2-astra，effort high，workspace-write sandbox＋network）依 PROJECT_SPEC §15.2 實作；Claude Code 審查 diff、重跑測試、真實叢集冒煙。
+- 變更：slot 狀態 `WARMING`／`STANDBY`（schema CHECK 以 idempotent migration 替換）；`standby_min`（YAML 1、程式預設 0）、`idle_reclaim_when_queued`；`pool_tick` 只在無人排隊且有 FREE slot 時補建；`_reserve_next` 優先取 STANDBY，租用前以 K8s 讀回核對 UID／Ready／未刪除／Node 未排除，再 patch lease labels（失敗只記事件）；備用遺失、Node 排除、啟動核對時先標 RELEASING 再刪除，無法確認則 quarantine；有人排隊且無空位時提早 suspend 閒置最久的 Actor（`IDLE_RECLAIM_EARLY`）；Actor Status 顯示備用數。
+- 測試：`.venv/bin/python -m pytest -q -m "not integration"` → 223 passed, 22 deselected；`ruff check src tests experiments` 通過。真實叢集：建立隔離 namespace `kubeagent-sandbox-t`（PSS restricted＋default-deny），`python -m experiments.pool_smoke` 兩次結果見 tracker。
+- 限制：尚未在真實叢集跑 agent＋workspace restore 的完整流程與 node pause（併入 T2 後 host 模式驗證）；既有 integration tests 仍指向 `kubeagent-sandbox`，Demo 前未重跑。

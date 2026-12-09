@@ -60,6 +60,8 @@ llm:
 | `agent.task_status_prompt_file` | config/prompts/task_status.md | 每次 LLM 呼叫附加的任務紀錄範本 |
 | `actor.count` | 3 | Actor 數量，上限 5 |
 | `sandbox.slots` | 2 | 同時存在的 sandbox Pod 數，上限 3 |
+| `standby_min` | 1（程式預設 0） | 佇列無人等待時，用空 slot 預建一次性 Pod。可設 0 到 `sandbox.slots`，設 0 後所有 Actor 暫停時 Pod 數可歸零 |
+| `idle_reclaim_when_queued` | true | 有任務等待且沒有 FREE、STANDBY 或 WARMING slot 時，提早回收閒置最久的 Actor，每次一個。設 false 則依原本的閒置逾時回收 |
 | `sandbox.runtime` | gvisor | `gvisor`，或 `runc`（只用於比較） |
 | `idle_timeout_seconds` | 60 | 任務結束後閒置多久回收 Pod |
 | `tool_timeout_seconds` | 60 | 單一工具呼叫的 timeout |

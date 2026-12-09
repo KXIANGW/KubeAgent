@@ -24,6 +24,8 @@ def test_spec_defaults():
     s = load_settings()
     assert s.actor_count == 3
     assert s.sandbox_slots == 2
+    assert s.standby_min == 0
+    assert s.idle_reclaim_when_queued
     assert s.idle_timeout_seconds == 60
     assert s.max_concurrent_tasks_per_actor == 1
     assert s.tool_timeout_seconds == 60
@@ -50,6 +52,9 @@ def test_upper_limits_accepted():
         {"actor_count": 0},
         {"sandbox_slots": 4},
         {"sandbox_slots": 0},
+        {"standby_min": -1},
+        {"standby_min": 4},
+        {"standby_min": 2, "sandbox_slots": 1},
         {"max_concurrent_tasks_per_actor": 2},
         {"idle_timeout_seconds": 0},
         {"idle_timeout_seconds": -5},

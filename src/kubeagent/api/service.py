@@ -96,6 +96,10 @@ class KubeAgentService:
                 "SELECT EXTRACT(EPOCH FROM clock_timestamp() - idle_since) AS s "
                 "FROM actors WHERE actor_id=%s AND idle_since IS NOT NULL",
                 (actor_id,)).fetchone()
+            pool = conn.execute(
+                "SELECT count(*) FILTER (WHERE state='WARMING') AS warming, "
+                "count(*) FILTER (WHERE state='STANDBY') AS standby FROM worker_slots"
+            ).fetchone()
         idle_seconds = float(idle["s"]) if idle else None
         return {
             "actor_id": actor_id,
@@ -105,7 +109,9 @@ class KubeAgentService:
             "node_name": actor["node_name"],
             "idle_seconds": round(idle_seconds, 1) if idle_seconds is not None else None,
             "idle_timeout_seconds": self.ctl.settings.idle_timeout_seconds,
+            "idle_reclaim_when_queued": self.ctl.settings.idle_reclaim_when_queued,
             "queue_position": position["pos"] if position else None,
+            "pool": pool,
             "recovery_attempts": actor["recovery_attempts"],
             "current_recovery_point_id": actor["current_recovery_point_id"],
             "latest_task": public_task(task) if task else None,

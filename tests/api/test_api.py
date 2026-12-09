@@ -20,7 +20,8 @@ pytestmark = pytest.mark.db
 
 @pytest.fixture
 def api(pg_url):
-    settings = load_settings(actor_count=3, sandbox_slots=2, allocation_timeout_seconds=5)
+    settings = load_settings(actor_count=3, sandbox_slots=2, allocation_timeout_seconds=5,
+                             idle_reclaim_when_queued=False)
     db = Database(pg_url, max_size=20)
     ctl = RuntimeController(settings, db, FakeKube(), GatedRunner(),
                             delete_confirm_timeout=1.0, loop_interval=0.05)

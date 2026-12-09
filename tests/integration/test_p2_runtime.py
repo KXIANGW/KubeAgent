@@ -24,7 +24,8 @@ def sandbox_pods():
 
 
 def test_three_actors_two_slots_on_kind(pg_url):
-    settings = load_settings(actor_count=3, sandbox_slots=2, allocation_timeout_seconds=120)
+    settings = load_settings(actor_count=3, sandbox_slots=2, allocation_timeout_seconds=120,
+                             idle_reclaim_when_queued=False)
     db = Database(pg_url, max_size=20)
     kube = RealKube(settings)
     ctl = RuntimeController(settings, db, kube, FixtureRunner(), loop_interval=0.1)
