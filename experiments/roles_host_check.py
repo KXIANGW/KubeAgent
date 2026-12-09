@@ -50,6 +50,8 @@ KCTL = ["kubectl", "--context", "kind-kubeagent", "-n", NS]
 USERS_FILE = LOGS / "users.txt"  # never the demo's .local/secrets/demo-users.txt
 ENV = {**os.environ, "KUBEAGENT_SANDBOX_NAMESPACE": NS, "KUBEAGENT_POSTGRES_DB": DB,
        "KUBEAGENT_S3_BUCKET": BUCKET, "KUBEAGENT_IDLE_TIMEOUT_SECONDS": IDLE,
+       # Demo 2 checks early reclaim: on here even if the project YAML turns it off.
+       "KUBEAGENT_IDLE_RECLAIM_WHEN_QUEUED": "true",
        "KUBEAGENT_DEMO_USERS_FILE": str(USERS_FILE), "GRADIO_ANALYTICS_ENABLED": "False"}
 RESULTS: list[tuple[str, bool, str]] = []
 

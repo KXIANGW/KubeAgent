@@ -28,7 +28,7 @@ make serve          # http://127.0.0.1:8000/ui
 | # | 項目 | 操作 | 觀察重點 | 對應測試 |
 |---|---|---|---|---|
 | 1 | 修 bug | 選一位 workspace 仍有原始 bug 的使用者，輸入 `The tests in this project fail. Find the bug, fix it, and make sure all tests pass.` | Tool Call Log：run_tests 失敗 → read_file → write_file → run_tests SUCCESS | `tests/integration/test_p3_agent.py` |
-| 2 | 3 Actor / 2 slot | user1、user2、user3 同時送出 `[trace:run-tests] check` | user1 直接用原本的 Pod（不重新排隊）；user3 顯示 QUEUED（position 1），終端機只看到 2 個 Pod；有人排隊時，任務結束而閒置的 Actor 會立即被回收（`IDLE_RECLAIM_EARLY`），不等閒置逾時，user3 接著開始 | `tests/api/test_api.py` |
+| 2 | 3 Actor / 2 slot | user1、user2、user3 同時送出 `[trace:run-tests] check` | user1 直接用原本的 Pod（不重新排隊）；user3 顯示 QUEUED（position 1），終端機只看到 2 個 Pod；任務結束後 user1、user2 變成 IDLE 但仍保有 Pod（30 秒內再送任務會直接在原 Pod 執行）；閒置滿 30 秒後出現 `IDLE_TIMEOUT` → SUSPENDED，slot 空出，user3 接著開始（`idle_reclaim_when_queued: false`） | `tests/api/test_api.py` |
 | 3 | 30 秒 suspend / resume | 任務結束後等 30 秒（`config/kubeagent.yaml` 的 `idle_timeout_seconds`），再送出 `[trace:run-tests] check again` | IDLE → CHECKPOINTING → SUSPENDED，該 Actor 的 Pod 被刪除（之後會補建一個 standby Pod）；新請求 → QUEUED → RESTORING，Pod 名稱與 epoch 都不同，修改與對話仍在 | `tests/integration/test_p4b_suspend_resume.py` |
 | 4 | 政策與隔離 | user2：`[trace:security-probe] run probes` | `rm -rf /` 顯示 POLICY_DENIED（沒有執行、沒有 exit code）；寫入 `/usr/lib` 實際執行後 exit 1；環境變數中沒有憑證；刪除 workspace 內的 `scratch` 成功 | `tests/integration/test_p6b_security.py` |
 | 5 | Pod 故障恢復 | user1：`[trace:slow-bugfix] fix and benchmark`；Tool Call Log 出現 write_file 後，執行 `kubectl --context kind-kubeagent -n kubeagent-sandbox delete pod <user1 的 Pod> --wait=false`（Pod 名稱看 Actor Status 或 `make pods` 的 actor 欄） | SANDBOX_LOST_DETECTED、ACTOR_FENCED；RECOVERING → QUEUED → RESTORING；新 Pod 從 step 4 繼續（WORKFLOW_RESUMED），已提交的步驟不重跑；任務 SUCCEEDED | `tests/integration/test_p5a_pod_recovery.py` |
@@ -46,7 +46,7 @@ Demo 1 的注意事項：
 
 Demo 4 的注意事項：
 - 環境變數會看到 `KUBERNETES_SERVICE_HOST`、`KUBERNETES_PORT*`：這是 API server 的位址，kubelet 一定會注入（`enableServiceLinks: false` 只關掉其他 Service 的變數）。Pod 沒有 ServiceAccount token，egress 也全部被拒絕，所以拿到位址也連不上。`GPG_KEY` 是 python 官方 image 用來驗證 Python 原始碼的公開簽章指紋，不是密鑰。
-- Demo 3 之後其他使用者可能還佔著 slot，user2 會先 QUEUED；佔著 slot 的 Actor 若已閒置，會立即被回收。
+- Demo 3 之後其他使用者可能還佔著 slot，user2 會先 QUEUED，等佔著 slot 的 Actor 閒置滿 30 秒被 suspend 後才開始。
 
 Demo 5 的注意事項：
 - 只用一般的 `kubectl delete pod`，不要加 `--force --grace-period=0`。強制刪除會在容器確定停止前就移除 API 物件，controller 會因此誤判舊 Pod 已停止。

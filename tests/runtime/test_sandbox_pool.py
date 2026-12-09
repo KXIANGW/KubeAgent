@@ -48,9 +48,11 @@ def make_pool(pg_url):
     controllers = []
 
     def make(kube=None, **overrides):
+        # Early reclaim explicitly on (the code default): the project YAML may turn it off.
         settings = project_test_settings(**{
             "standby_min": 1, "sandbox_slots": 2, "actor_count": 3,
-            "idle_timeout_seconds": 3600, "allocation_timeout_seconds": 5, **overrides})
+            "idle_timeout_seconds": 3600, "allocation_timeout_seconds": 5,
+            "idle_reclaim_when_queued": True, **overrides})
         db = Database(pg_url)
         ctl = RuntimeController(settings, db, kube or CountingKube(), GatedRunner(),
                                 delete_confirm_timeout=0, loop_interval=0.05)
