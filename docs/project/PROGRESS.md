@@ -327,6 +327,11 @@ See AGENTS.md and PROJECT_SPEC.md. No Redis, no third-party agent runtime, no Go
 - 未驗證：`docker/metadata-action` 需要 GitHub token，act 中無法執行（已在副本中跳過此步驟後驗證其餘步驟）；GHCR login／push 與實際 tag 只能 push 到 GitHub 後確認。integration tests（kind＋gVisor）不在 CI。
 - GitHub 實測：使用者同意後經 SSH push `2672d86` 到 `main`，run 48373031202（push 事件）三個 job 全部成功，`images` job 約 2.5 分鐘；GHCR 可匿名讀取 `kxiangw/kubeagent-app` 與 `kxiangw/kubeagent-sandbox` 的 tag：`main`、`latest`、`sha-2672d86`。semver tag（`v*`）尚未實測。L3（kind integration 上 CI）延後討論。
 
+### 2026-12-10 — Demo 用 idle timeout 30 秒 — Claude Code
+
+- 使用者決定：為了錄製 Demo，`config/kubeagent.yaml` 的 `idle_timeout_seconds` 改為 30；程式預設（規格值）仍為 60。`tests/integration/test_p4b_suspend_resume.py` 改為明確指定 60 秒，正式驗收不受 Demo 設定影響（本次未重跑該整合測試）。demo.md、configuration.md、README 同步更新。
+- 驗證：`python -m kubeagent.config show` 為 30.0；unit 157 passed；重建 image 並部署後，經 https://kubeagent.kxiangw.dev 的 `/actor/me` 回報 `idle_timeout_seconds: 30.0`，coordinator Pod 內讀到的設定也是 30.0。
+
 ### 2026-12-10 — Cloudflare Tunnel 對外公開 — Claude Code
 
 - 範圍：使用者要求以 `kubeagent.kxiangw.dev` 對外公開，由 Cloudflare 負責轉發與防護；不做 app 端的登入限制（曾實作後依使用者指示撤回，app 程式碼未變）。

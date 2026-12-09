@@ -28,8 +28,8 @@ make serve          # http://127.0.0.1:8000/ui
 | # | 項目 | 操作 | 觀察重點 | 對應測試 |
 |---|---|---|---|---|
 | 1 | 修 bug | 選一位 workspace 仍有原始 bug 的使用者，輸入 `The tests in this project fail. Find the bug, fix it, and make sure all tests pass.` | Tool Call Log：run_tests 失敗 → read_file → write_file → run_tests SUCCESS | `tests/integration/test_p3_agent.py` |
-| 2 | 3 Actor / 2 slot | user1、user2、user3 同時送出 `[trace:run-tests] check` | user1 直接用原本的 Pod（不重新排隊）；user3 顯示 QUEUED（position 1），終端機只看到 2 個 Pod；有人排隊時，任務結束而閒置的 Actor 會立即被回收（`IDLE_RECLAIM_EARLY`），不等 60 秒，user3 接著開始 | `tests/api/test_api.py` |
-| 3 | 60 秒 suspend / resume | 任務結束後等 60 秒，再送出 `[trace:run-tests] check again` | IDLE → CHECKPOINTING → SUSPENDED，該 Actor 的 Pod 被刪除（之後會補建一個 standby Pod）；新請求 → QUEUED → RESTORING，Pod 名稱與 epoch 都不同，修改與對話仍在 | `tests/integration/test_p4b_suspend_resume.py` |
+| 2 | 3 Actor / 2 slot | user1、user2、user3 同時送出 `[trace:run-tests] check` | user1 直接用原本的 Pod（不重新排隊）；user3 顯示 QUEUED（position 1），終端機只看到 2 個 Pod；有人排隊時，任務結束而閒置的 Actor 會立即被回收（`IDLE_RECLAIM_EARLY`），不等閒置逾時，user3 接著開始 | `tests/api/test_api.py` |
+| 3 | 30 秒 suspend / resume | 任務結束後等 30 秒（`config/kubeagent.yaml` 的 `idle_timeout_seconds`），再送出 `[trace:run-tests] check again` | IDLE → CHECKPOINTING → SUSPENDED，該 Actor 的 Pod 被刪除（之後會補建一個 standby Pod）；新請求 → QUEUED → RESTORING，Pod 名稱與 epoch 都不同，修改與對話仍在 | `tests/integration/test_p4b_suspend_resume.py` |
 | 4 | 政策與隔離 | user2：`[trace:security-probe] run probes` | `rm -rf /` 顯示 POLICY_DENIED（沒有執行、沒有 exit code）；寫入 `/usr/lib` 實際執行後 exit 1；環境變數中沒有憑證；刪除 workspace 內的 `scratch` 成功 | `tests/integration/test_p6b_security.py` |
 | 5 | Pod 故障恢復 | user1：`[trace:slow-bugfix] fix and benchmark`；Tool Call Log 出現 write_file 後，執行 `kubectl --context kind-kubeagent -n kubeagent-sandbox delete pod <user1 的 Pod> --wait=false`（Pod 名稱看 Actor Status 或 `make pods` 的 actor 欄） | SANDBOX_LOST_DETECTED、ACTOR_FENCED；RECOVERING → QUEUED → RESTORING；新 Pod 從 step 4 繼續（WORKFLOW_RESUMED），已提交的步驟不重跑；任務 SUCCEEDED | `tests/integration/test_p5a_pod_recovery.py` |
 

@@ -40,7 +40,7 @@ flowchart LR
 | Actor / Worker 分離 | Actor 狀態存在 PostgreSQL；sandbox Pod 從 FIFO 佇列分配到有限的 slot（預設 2，最多 3） |
 | Sandbox Pool | 佇列無人等待時，用空的 slot 預建一次性 standby Pod，租用時省去建立 Pod 的等待；有人排隊且沒有空位時，提早回收閒置最久的 Actor |
 | 角色拆分 | coordinator 把 restore、run_task、checkpoint 寫成 PostgreSQL job，brain 以 `SKIP LOCKED` 認領並續約；brain 失聯時租約到期，由 coordinator fence 並在新 Pod 接續 |
-| Suspend / Resume | 任務結束後閒置 60 秒即刪除 Pod、釋放 slot；下次請求在新的 Pod 中還原 workspace 與對話 |
+| Suspend / Resume | 任務結束後閒置逾時（程式預設 60 秒，專案設定目前為 30 秒）即刪除 Pod、釋放 slot；下次請求在新的 Pod 中還原 workspace 與對話 |
 | 運算多工 | 3 個 Actor（最多 5）共用 2 個 slot（最多 3） |
 | Recovery point | 每個工具步驟完成後，把 LangGraph checkpoint ID 與 workspace 封存檔放在同一個 transaction 中提交 |
 | 故障恢復 | 以 Pod watch 偵測 Pod 消失，以 exec probe 加上 Node Lease 偵測節點停止回應，以 job 租約偵測 brain 停止；用 epoch fencing 拒絕舊 Pod 或舊 brain 的結果，並在新 Pod 從最後提交的步驟繼續 |

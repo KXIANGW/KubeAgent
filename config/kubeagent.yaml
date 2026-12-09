@@ -46,7 +46,7 @@ sandbox:
 
 standby_min: 1                 # Prewarm clean, single-use Pods while the queue is empty.
 idle_reclaim_when_queued: true
-idle_timeout_seconds: 60
+idle_timeout_seconds: 30       # demo setting (2026-12-10, user decision); spec/code default is 60
 tool_timeout_seconds: 60
 
 # Host-side ports of the in-cluster storage (kind port mappings, loopback only).

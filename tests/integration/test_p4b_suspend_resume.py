@@ -22,10 +22,10 @@ pytestmark = [pytest.mark.integration, pytest.mark.db]
 
 @pytest.fixture
 def stack(pg_url):
+    # The spec value, explicitly: config/kubeagent.yaml may hold a shorter demo setting.
     settings = project_test_settings(actor_count=2, sandbox_slots=2,
-                             tool_timeout_seconds=150,
+                             tool_timeout_seconds=150, idle_timeout_seconds=60,
                              s3_bucket=f"kubeagent-t-{secrets.token_hex(4)}")
-    assert settings.idle_timeout_seconds == 60  # the real deployment default
     db = Database(pg_url, max_size=20)
     store = ObjectStore(settings)
     store.ensure_bucket()

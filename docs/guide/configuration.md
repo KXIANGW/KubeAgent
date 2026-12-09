@@ -70,7 +70,7 @@ llm:
 | `brain_jobs_per_replica` | 1 | Coordinator 以「未處理 job 數 ÷ 此值」（無條件進位）決定 Brain 副本數，再限制在上述範圍內 |
 | `brain_scale_down_seconds` | 30 | 較低的副本數目標持續這麼久才縮減；增加則立即生效 |
 | `kube_in_cluster` | false | 部署在叢集內時設 true（ConfigMap 已設定）：使用 ServiceAccount，`kubectl exec` 不帶 `--context` |
-| `idle_timeout_seconds` | 60 | 任務結束後閒置多久回收 Pod |
+| `idle_timeout_seconds` | 30（程式預設 60） | 任務結束後閒置多久回收 Pod；目前為方便 Demo 設為 30 |
 | `tool_timeout_seconds` | 60 | 單一工具呼叫的 timeout |
 | `postgres.port` | 15432 | 主機連到 PostgreSQL 的 port |
 | `s3.port` | 19000 | 主機連到 RustFS 的 port |
