@@ -145,6 +145,30 @@ kubectl --context kind-kubeagent -n kubeagent-system port-forward svc/kubeagent-
 - 部署腳本只接受設定了 Pod Security `restricted` 與 default-deny NetworkPolicy 的 sandbox namespace，並在套用後重新啟動三個 Deployment，讓更新的 Secret 生效。
 - 停止：`kubectl --context kind-kubeagent -n kubeagent-system scale deploy/kubeagent-coordinator deploy/kubeagent-brain deploy/kubeagent-api --replicas=0`。Coordinator 停止後，它的 sandbox Pod 會留在 namespace 中，下次啟動時的核對會刪除。
 
+### 對外公開（Cloudflare Tunnel）
+
+讓 `https://kubeagent.kxiangw.dev` 連到叢集內的 api（UI 與 REST API）。叢集內的 cloudflared 主動連線到 Cloudflare，主機不需要公開 IP，路由器也不用開 port；HTTPS 憑證由 Cloudflare 處理。先完成上一節的「部署到叢集」。
+
+Cloudflare 後台（只需做一次）：
+
+1. Zero Trust → Networks → Tunnels → Create a tunnel → 選 **Cloudflared**，名稱例如 `kubeagent`。
+2. 安裝說明頁面中，複製 `--token` 之後那一長串 token。**不要**在主機上執行安裝指令；connector 由叢集內的 Deployment 執行。
+3. Public hostname（或 Published application routes）：Subdomain `kubeagent`、Domain `kxiangw.dev`、Path 留空；Service Type `HTTP`、URL `kubeagent-api.kubeagent-system.svc.cluster.local:8000`。儲存時 Cloudflare 會自動建立 DNS 記錄。
+
+把 token 存成只有自己可讀的檔案（`.local/` 不進 Git），再部署 connector：
+
+```bash
+mkdir -p .local/secrets
+( umask 077; read -rsp "tunnel token: " t; echo; printf '%s' "$t" > .local/secrets/cloudflare-tunnel-token )
+scripts/deploy_tunnel.sh       # 建立 Secret、套用 NetworkPolicy 與兩個 cloudflared 副本
+curl -sS https://kubeagent.kxiangw.dev/health
+```
+
+- token 經 stdin 寫入 Secret `kubeagent-cloudflared`，不會出現在 argv 或輸出中；換 token 時更新檔案後重跑腳本。token 外洩等於別人可以接手這個 tunnel，請在 Cloudflare 後台重新產生。
+- NetworkPolicy：api 只接受 cloudflared 與 kubelet probe 的連線；cloudflared 只能連到 DNS、api 以及 Cloudflare 的公開 IP（port 7844、443），連不到 PostgreSQL、RustFS、sandbox、主機與區網。`kubectl port-forward` 不經過 Pod 網路，仍可使用。
+- 防護由 Cloudflare 負責（免費方案）：DDoS 防護與 WAF 預設啟用，主機 IP 不公開。建議另外開啟：SSL/TLS → Edge Certificates → **Always Use HTTPS**；Security → Bots → **Bot Fight Mode**；Security → WAF → Rate limiting rules 新增一條規則，例如 URI Path 等於 `/auth/login` 時，同一 IP 每 10 秒超過 5 次就封鎖 10 秒。
+- 停止對外：`kubectl --context kind-kubeagent -n kubeagent-system scale deploy/kubeagent-cloudflared --replicas=0`。主機或叢集關閉時網站無法連線。
+
 ## 清理
 
 先停止 `make serve`，再由小到大選一個：

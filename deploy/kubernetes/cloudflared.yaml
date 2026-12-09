@@ -1,0 +1,71 @@
+# Cloudflare Tunnel connector for public access (https://kubeagent.kxiangw.dev).
+# cloudflared opens outbound connections to Cloudflare: no inbound port, no public IP.
+# The tunnel is remotely managed: its public hostname and target service
+# (http://kubeagent-api.kubeagent-system.svc.cluster.local:8000) are set in the Cloudflare
+# dashboard. Token: Secret kubeagent-cloudflared, created by scripts/deploy_tunnel.sh.
+# NetworkPolicy (networkpolicy.yaml): cloudflared may reach only DNS, the api Pods and
+# Cloudflare's public edge ports; the api Pods accept traffic only from cloudflared.
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: kubeagent-cloudflared, namespace: kubeagent-system}
+automountServiceAccountToken: false
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: kubeagent-cloudflared
+  namespace: kubeagent-system
+  labels: {app: kubeagent-cloudflared}
+spec:
+  # Two connectors of the same tunnel: one can restart while the other serves.
+  replicas: 2
+  selector: {matchLabels: {app: kubeagent-cloudflared}}
+  template:
+    metadata: {labels: {app: kubeagent-cloudflared, kubeagent.io/role: edge}}
+    spec:
+      serviceAccountName: kubeagent-cloudflared
+      automountServiceAccountToken: false
+      nodeSelector: {kubeagent.io/role: system}
+      tolerations:
+        - {key: node-role.kubernetes.io/control-plane, operator: Exists, effect: NoSchedule}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile: {type: RuntimeDefault}
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: cloudflared
+          image: cloudflare/cloudflared:2026.12.0@sha256:cfe98613e211b393c5dd7dfd7adc4d302a16d87d7601b5f193edf343cc1e0254
+          imagePullPolicy: IfNotPresent
+          args:
+            - tunnel
+            - --no-autoupdate
+            - --metrics=0.0.0.0:2000
+            - run
+            - --token-file=/etc/cloudflared/token
+          ports: [{containerPort: 2000, name: metrics}]
+          # /ready is 200 once the connector holds at least one connection to Cloudflare.
+          readinessProbe:
+            httpGet: {path: /ready, port: 2000}
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: {path: /ready, port: 2000}
+            initialDelaySeconds: 60
+            periodSeconds: 30
+            failureThreshold: 4
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
+          resources:
+            requests: {cpu: 50m, memory: 64Mi}
+            limits: {cpu: 500m, memory: 256Mi}
+          volumeMounts: [{name: token, mountPath: /etc/cloudflared, readOnly: true}]
+      volumes:
+        - name: token
+          secret:
+            secretName: kubeagent-cloudflared
+            defaultMode: 0440
+            items: [{key: token, path: token}]

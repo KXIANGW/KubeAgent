@@ -47,6 +47,7 @@ Valid status: NOT STARTED / IN PROGRESS / BLOCKED / VERIFIED / DEFERRED. VERIFIE
 | Full scheduler/restart/orphan/failure injection suite | DEFERRED | — |
 | Worker 執行容量延伸 | DEFERRED | [預建乾淨 Pod、常駐 Worker＋獨立 Actor sandbox](../design/WORKER_OPTIMIZATION.md)已記錄採納條件與驗收方式，待主要功能及 Demo 驗收穩定後評估 |
 | GitHub Actions CI + GHCR images（12/10 使用者要求） | VERIFIED（GitHub run 48373031202；kind integration／L3 不在 CI，待討論） | `.github/workflows/ci.yml`：`lint`、`test`（PostgreSQL service，241 passed、0 skipped）、`images`（建置＋smoke test，push 到 `main`／`v*` 才推 GHCR）；見下方 12/10 紀錄 |
+| Cloudflare Tunnel 對外公開（12/10 使用者要求） | IN PROGRESS（叢集端已驗證；等 Cloudflare tunnel token） | 見下方 12/10 紀錄 |
 | P8 optional tooling | DEFERRED | — |
 
 ## Session log
@@ -325,6 +326,13 @@ See AGENTS.md and PROJECT_SPEC.md. No Redis, no third-party agent runtime, no Go
 - 驗證：乾淨副本（無 `.env`、無 cluster）以 act 0.2.88（`catthehacker/ubuntu:act-24.04`）執行：`lint` 通過；`test` 241 passed、0 skipped（63 s）；`images`（pull_request 事件，只建置）app／sandbox image 建置成功，smoke test 通過（CLI usage、kubectl v1.37.2、uid 10002／10001、pytest 9.2.0、git 2.47.3）。反向檢查：`KUBEAGENT_TEST_REQUIRE_DB=1` 加上錯誤的 DB URL 時，3 個 DB 測試為 error；未設定時為 skip。
 - 未驗證：`docker/metadata-action` 需要 GitHub token，act 中無法執行（已在副本中跳過此步驟後驗證其餘步驟）；GHCR login／push 與實際 tag 只能 push 到 GitHub 後確認。integration tests（kind＋gVisor）不在 CI。
 - GitHub 實測：使用者同意後經 SSH push `2672d86` 到 `main`，run 48373031202（push 事件）三個 job 全部成功，`images` job 約 2.5 分鐘；GHCR 可匿名讀取 `kxiangw/kubeagent-app` 與 `kxiangw/kubeagent-sandbox` 的 tag：`main`、`latest`、`sha-2672d86`。semver tag（`v*`）尚未實測。L3（kind integration 上 CI）延後討論。
+
+### 2026-12-10 — Cloudflare Tunnel 對外公開 — Claude Code
+
+- 範圍：使用者要求以 `kubeagent.kxiangw.dev` 對外公開，由 Cloudflare 負責轉發與防護；不做 app 端的登入限制（曾實作後依使用者指示撤回，app 程式碼未變）。
+- 變更：`deploy/kubernetes/cloudflared.yaml`（cloudflared 2026.12.0 固定 digest、2 副本、uid 65532、唯讀 rootfs、無 SA token、token 以 Secret 檔案掛載、`/ready` probe）；`networkpolicy.yaml` 新增 `api-ingress-tunnel-only`（api 只接受 cloudflared 與 node network 的 kubelet probe）與 `cloudflared-edge-only`（只能連 DNS、api:8000、公開 IP 的 7844/443，排除私有、CGNAT、loopback、link-local）；`scripts/deploy_tunnel.sh`（token 從 `.local/secrets/cloudflare-tunnel-token` 或 stdin 經 stdin 建 Secret，不印出、不經 argv，先檢查 token 格式，再套用 policy 與 Deployment）；setup.md 新增 Cloudflare 後台步驟與建議防護。
+- 驗證（真實 kind）：重新部署三個角色後，以 app image 建兩個測試 Pod 探測。帶 `app=kubeagent-cloudflared` 的 Pod：api svc、Cloudflare edge 198.41.192.27:7844、api.cloudflare.com:443 可連；PostgreSQL、example.com:80、區網閘道 192.168.0.1、Docker 主機 172.18.0.1 皆 timeout。無 label 的 Pod 連 api timeout。port-forward 的 `/health`、`/ui` 正常，api readiness 正常。`deploy_tunnel.sh` 無 token、token 格式錯誤時皆拒絕且未部署。測試 Pod 已刪除。
+- 待完成：使用者在 Cloudflare 建立 tunnel 與 public hostname、提供 token 後，部署 connector 並以 https://kubeagent.kxiangw.dev 實測（含 UDP 7844／QUIC、Gradio 經 HTTPS）。
 
 ### 2026-12-10 — CI 路徑過濾與各 image 依內容發佈 — Claude Code
 

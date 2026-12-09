@@ -27,3 +27,61 @@ spec:
               kubernetes.io/metadata.name: kubeagent-system
         - ipBlock:
             cidr: @NODE_NETWORK_CIDR@
+---
+# Public access (deploy/kubernetes/cloudflared.yaml): the api Pods accept connections only
+# from the Cloudflare Tunnel connector and from the node network (kubelet probes), so all
+# outside traffic passes Cloudflare's protection. kubectl port-forward does not use the Pod
+# network and keeps working for operators.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: api-ingress-tunnel-only
+  namespace: kubeagent-system
+spec:
+  podSelector:
+    matchLabels: {app: kubeagent-api}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels: {app: kubeagent-cloudflared}
+        - ipBlock:
+            cidr: @NODE_NETWORK_CIDR@
+      ports: [{port: 8000, protocol: TCP}]
+---
+# The connector: inbound only kubelet probes on the metrics port; outbound only cluster
+# DNS, the api Pods, and Cloudflare's edge (public addresses, ports 7844 and 443). Private,
+# carrier-grade NAT, loopback and link-local ranges are excluded, so a compromised
+# connector cannot reach the storage, the sandboxes, the host or the local network.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: cloudflared-edge-only
+  namespace: kubeagent-system
+spec:
+  podSelector:
+    matchLabels: {app: kubeagent-cloudflared}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - ipBlock:
+            cidr: @NODE_NETWORK_CIDR@
+      ports: [{port: 2000, protocol: TCP}]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: kube-system}
+          podSelector:
+            matchLabels: {k8s-app: kube-dns}
+      ports: [{port: 53, protocol: UDP}, {port: 53, protocol: TCP}]
+    - to:
+        - podSelector:
+            matchLabels: {app: kubeagent-api}
+      ports: [{port: 8000, protocol: TCP}]
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10,
+                     127.0.0.0/8, 169.254.0.0/16]
+      ports: [{port: 7844, protocol: TCP}, {port: 7844, protocol: UDP},
+              {port: 443, protocol: TCP}]
