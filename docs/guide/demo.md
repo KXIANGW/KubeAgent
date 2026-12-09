@@ -1,5 +1,7 @@
 # Demo 流程
 
+叢集模式＋公開網址的精簡錄影腳本：[demo-recording.md](demo-recording.md)。
+
 ## 準備
 
 ```bash
