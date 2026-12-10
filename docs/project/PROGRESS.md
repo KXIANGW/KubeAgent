@@ -4,15 +4,22 @@
 
 ## 目前狀態
 
-- Demo：2026-12-10（Asia/Taipei），建議 12/09 功能凍結。
-- 完成：P0–P7 核心 MVP、P5b worker node pause 恢復、5/3 容量測試；live LLM（`gemini-3.5-flash-lite`）修 bug 實測成功，已修正「把之前任務的修改說成這次做的」問題；UI 對話式回覆與 workspace 檔案面板（12/07 使用者要求）。
+2026-12-11 收尾。2026-12-10 的 Demo 已完成，`main` 即最終版本。
+
+- 完成：
+  - P0–P7 核心 MVP、P5b worker node pause 恢復、5/3 容量測試。
+  - 目標架構 T1–T3：Sandbox Pool、coordinator／brain 拆分、三個角色部署進叢集（PROJECT_SPEC §15）。`feat/target-architecture` 已併入 `main`，branch 與 worktree 已移除。
+  - live LLM（`gemini-3.5-flash-lite`）修 bug 實測成功；UI 對話式回覆與 workspace 檔案面板（12/07 使用者要求）。
+  - 延伸項目：GitHub Actions CI＋GHCR、Cloudflare Tunnel 對外公開（12/10 使用者要求）。
+- Demo 設定（`config/kubeagent.yaml`）：3 Actors／2 slots、`idle_timeout_seconds: 30`、`idle_reclaim_when_queued: false`、`standby_min: 1`。程式預設仍為閒置 60 秒、開啟提早回收、`standby_min` 0；正式 60 秒驗收見 P4b。
+- 部署：kind 叢集內 `kubeagent-system` 的 api、coordinator、brain 三個 Deployment，經 Cloudflare Tunnel 對外。主機上的 `make serve` 保留為開發模式。叢集使用本機載入的 image，不從 GHCR 拉取。
 - Checkpoint：PostgresSaver + exact checkpoint ID（Plan A）。
 - 環境：整合主機（Ubuntu 24.04.3、x86_64、20 CPU、31 GiB RAM）；使用者屬 `docker` group，無 sudo；inotify 512 / 524288。
 - 叢集：Docker 28.5.1、kind v0.33.0（`kindest/node:v1.37.0`）、gVisor `release-20261130.0`（以 extraMounts 掛到兩個 worker）。
 - LLM：`config/kubeagent.yaml` 的 `llm.use` 選擇模型，key 放在 `.env`；anthropic adapter 尚未實測。
 - Blocker：無。
-- 下一步：12/07 已完整排練一次（5 個 Demo + node pause 全部通過）；Demo 前照 [docs/guide/demo.md](../guide/demo.md) 由使用者在 UI 上再排練一次。app 部署進 cluster 已在 `feat/target-architecture` 完成（T3），預計合併回 `main` 後再 Demo。有時間再做 50 MiB、重複實驗、OOM 測試。
-- 目標架構（branch `feat/target-architecture`，worktree `../KubeAgent-target`）：12/09 開始，依 PROJECT_SPEC §15 與 IMPLEMENTATION_PLAN T1–T3（工具通道的決定見 SPEC §15.4）；`main` 維持 Demo 版本。
+- 未完成（DEFERRED）：50 MiB workspace 與重複實驗矩陣、OOM 矩陣、完整 controller restart reconcile 與多副本 coordinator、kind integration tests 上 CI、`v*` tag 發佈。
+- 使用者待辦：更換曾貼在對話中的 Gemini API key 與 Cloudflare tunnel token；公開 repo 前決定 Git 歷史（含個人 email）與 LICENSE（見 12/09「完整性檢查」）。
 - 最新 commit：`git log -1`。
 
 ## Milestone tracker
@@ -302,6 +309,89 @@ Valid status: NOT STARTED / IN PROGRESS / BLOCKED / VERIFIED / DEFERRED. VERIFIE
   - Live Gemini（臨時 DB）：「列出檔案」2 次呼叫，中文條列並說明沒有修改；「rm -rf /」說明被政策拒絕、未執行，沒有多跑測試；修 bug 6 次呼叫，修好 calc.py、4 passed。期間多次 503（重試次數提高前）。
 - 使用者的 `make serve` 仍在跑舊程式：需要 Ctrl+C 後重新 `make serve`（啟動時會自動加上新欄位）。
 
+### 2026-12-09 — T1 Sandbox Pool / warm pool — Claude Code + Codex（branch `feat/target-architecture`）
+
+- 實作：Codex（`codex exec`，gpt-6.2-astra，effort high，workspace-write sandbox＋network）依 PROJECT_SPEC §15.2 實作；Claude Code 審查 diff、重跑測試、真實叢集冒煙。
+- 變更：slot 狀態 `WARMING`／`STANDBY`（schema CHECK 以 idempotent migration 替換）；`standby_min`（YAML 1、程式預設 0）、`idle_reclaim_when_queued`；`pool_tick` 只在無人排隊且有 FREE slot 時補建；`_reserve_next` 優先取 STANDBY，租用前以 K8s 讀回核對 UID／Ready／未刪除／Node 未排除，再 patch lease labels（失敗只記事件）；備用遺失、Node 排除、啟動核對時先標 RELEASING 再刪除，無法確認則 quarantine；有人排隊且無空位時提早 suspend 閒置最久的 Actor（`IDLE_RECLAIM_EARLY`）；Actor Status 顯示備用數。
+- 測試：`.venv/bin/python -m pytest -q -m "not integration"` → 223 passed, 22 deselected；`ruff check src tests experiments` 通過。真實叢集：建立隔離 namespace `kubeagent-sandbox-t`（PSS restricted＋default-deny），`python -m experiments.pool_smoke` 兩次結果見 tracker。
+- 限制：尚未在真實叢集跑 agent＋workspace restore 的完整流程與 node pause（併入 T2 後 host 模式驗證）；既有 integration tests 仍指向 `kubeagent-sandbox`，Demo 前未重跑。
+
+### 2026-12-09 — T2 Coordinator / brain split — Claude Code + Codex（branch `feat/target-architecture`）
+
+- 實作：Codex 先完成 `runtime/context.py` 與 `brain/worker.py` 雛形後遇用量上限；其餘由 Claude Code 完成並審查。
+- 變更：PostgreSQL `brain_jobs`（restore／run_task／checkpoint；每個 Actor 最多一個未處理 job；`FOR UPDATE SKIP LOCKED` 認領、只認領 epoch 仍為目前 lease 的 job；lease＋heartbeat；`NOTIFY kubeagent_jobs`）；`BrainWorker` 寫回前核對認領者與 lease，被拒時記 `STALE_RESULT_REJECTED`；controller 的 restore／checkpoint job 由建立它的 thread 等待結果，run_task 結果由 `jobs_tick` 套用；brain lease 過期→`BRAIN_LEASE_EXPIRED`→fence→新 Pod 從 recovery point 繼續（不在原 Pod 重跑）；fence 時退休舊 epoch 的 job；startup reconcile 關閉所有未處理 job。設定 `brain_concurrency`（預設 actor_count＋sandbox_slots）、`job_lease_seconds` 30、`job_heartbeat_seconds` 10。`python -m kubeagent.app coordinator|brain|api` 與對應 Makefile target；`serve` 仍為單一程序（內嵌 brain）。
+- 測試：見 tracker。Host 驗證腳本 `experiments/roles_host_check.py` 以三個獨立程序跑在隔離環境（namespace／DB／bucket／port 皆與 Demo 分開），每次重建 DB；node pause 只操作 `kubeagent-worker*`，finally 一律 unpause，結束後三個 node 皆 Ready、測試 namespace 無殘留 Pod。
+- 限制：idle 調為 20 s 以縮短驗證（Demo 預設仍 60 s）；brain 以 kubectl exec 操作 sandbox；全套測試時 integration tests 在 `kubeagent-sandbox` 留下孤兒 Pod `ka-actor-user1-e2`（已於 12/09 經使用者同意刪除）。原因（T2 引入，main 沒有）：suspend 改為等待 brain 的 checkpoint job，但 integration fixture 先 `ctl.stop()` 才 suspend，等待立即放棄，Actor 停在 CHECKPOINTING、Pod 未刪。修正：controller 停止後 `suspend_actor` 直接拒絕且不改狀態（留給下次啟動核對），所有 integration fixture 改為先 suspend 再 stop；新增 `test_suspend_after_stop_is_refused_and_leaves_the_actor_untouched`，`tests/integration/test_workspace_files.py` 重跑 1 passed 且 namespace 無殘留 Pod。注意：integration tests 使用 `kubeagent-sandbox`，且每個測試的啟動核對會刪除該 namespace 中不認得的 Pod，Demo 進行中不可執行。
+
+### 2026-12-09 — T3 In-cluster deployment — Claude Code（branch `feat/target-architecture`）
+
+- 變更：`docker/app.Dockerfile`（python:3.12 slim 固定 digest、uid 10002、唯讀 rootfs、含 host 的 kubectl 作為工具通道）；`scripts/build_app_image.sh`（tag＝commit，載入 control-plane）；`deploy/kubernetes/app.tmpl.yaml`（三個 ServiceAccount、最小 RBAC、ConfigMap 叢集內 DNS、三個 Deployment 只排 system node、api Service）；`scripts/deploy_app.sh`（Secret 由 stdin 建立，不經 argv；無 LLM key 時警告）。設定 `kube_in_cluster`（`kubectl exec` 不帶 `--context`、RealKube 用 ServiceAccount）、`brain_min_replicas`／`brain_max_replicas`／`brain_jobs_per_replica`（1）／`brain_scale_down_seconds`（30）；`runtime/brain_scaler.py`（未處理 job 數→副本數，擴展立即、縮減需持續 30 s，事件 `BRAIN_SCALED`）；brain worker id 以 host 名稱開頭；`config shell` 匯出 `SANDBOX_NAMESPACE`、`POSTGRES_DB`，LLM key 只在 `--llm-keys` 時匯出。
+- 修正（叢集內第 1 輪發現）：brain 的工具呼叫先於 probe 發現 sandbox 失聯時，Actor 已是 RECOVERING、不再被 probe，恢復要等 60 s 刪除確認逾時（98.2 s 才完成、無 `NODE_FAILURE_CONFIRMED`）。health monitor 現在也檢查 RELEASING slot 所在 Node 的 Lease；過期即確認 Node 故障，等待中的刪除確認看到 Node 被排除就提早結束（仍 quarantine，fail closed）。修正後叢集內 53.7 s、host 47.5 s。此路徑 main 也有，Demo 版本未改。
+- 驗證：見 tracker。第 1 輪 20/23（上述競態；Demo 2 的 run-tests job 僅約 1 s，scaler 每 2 s 檢查一次看不到 2 個並行 job，改用兩個長任務的專用情境驗證擴縮）；第 2 輪 25/26（部署時 shell 的 `VIRTUAL_ENV` 指向 main checkout，`scripts/py` 執行 main 的 `config shell`，LLM Secret 為空；以 `PYTHON=<worktree>/.venv/bin/python` 重新部署並在 setup.md 註記）；第 3 輪 26/26。每輪結束腳本把三個 Deployment 縮到 0，測試 namespace 無殘留 Pod、node 未 pause。
+- 限制：brain 有 sandbox namespace 的 `pods/exec`（工具通道，SPEC §15.4）；image 內的 kubectl 是 host 二進位檔複製；部署腳本每次套用 manifest 會把 brain 副本數重設為 1；UI 以 port-forward 存取。
+
+### 2026-12-09 — 完整性檢查與公開前整理 — Claude Code + Codex（branch `feat/target-architecture`）
+
+- 範圍：使用者決定移除 T4（工具通道維持 `kubectl exec`，理由見 SPEC §15.4），並要求整個 repo 公開前做完整性檢查。Codex（gpt-6.2-astra，effort high，read-only）做兩輪全 repo review（第 1 輪 35 項、第 2 輪 17 項），由 Claude Code 判斷、修正與驗證。
+- 文件：移除所有外部專案名稱與連結、T4 與主機名稱；README、demo／setup／testing／configuration／security 指南對齊目前三角色架構；SPEC §15.4 不再宣稱每次 exec 前比對 Pod UID。
+- 修正：run_task 結果套用失敗時重設 `processed_at` 讓下一輪重試；快速節點判定只採計被 fence 的 RELEASING slot；coordinator／serve／reset-demo 以 PostgreSQL advisory lock 防止同一 DB 有兩個 coordinator；restore 只在 S3 確認物件不存在時才將 recovery point 判為無效（其他 S3 錯誤則保留並失敗），有候選或 pointer 時不回到 seed，標記無效前核對 epoch；archive 限制整個解壓串流（含 PAX header），讀到 gzip 結尾以驗證 CRC，拒絕 tar 結束標記後的資料與「檔案位於隱含目錄路徑」；sandbox 內的平台 helper 改用 `python3 -I`；Gradio 單檔上限，上傳先檢查檔案數；RBAC 移除 Node ClusterRole，Lease 只給 list、scale 只給 get/patch，部署時撤銷舊 ClusterRole 與舊 sandbox namespace 的 RoleBinding；部署腳本檢查 sandbox namespace（PSS restricted、default-deny）並 rollout restart；image 只收 Git 追蹤的檔案，tag 加內容 hash；`scripts/py` 只使用匯入本 checkout 的 interpreter；驗證腳本拒絕 Demo 的 namespace／DB／bucket、核對實際 DB URL、只 pause kind 專案的 worker，live 檢查要求非 scripted provider；experiments harness 依設定的 namespace 清理。
+- 驗證：`.venv/bin/python -m pytest -q -m "not integration"` 241 passed、ruff 通過；`roles_host_check --node-pause`（host 模式）22/22，node pause 47.5 s；重建 image 部署到 `kubeagent-sandbox-t` 後 `roles_host_check --cluster --node-pause --live` 27/27：brain 刪除 28.0 s 租約到期→fence→新 Pod 完成、node pause 47.6 s 在另一 node 完成、live Gemini 修 bug、brain 1→2→1。`kubectl auth can-i`：coordinator 不能讀 Node、只能 scale `kubeagent-brain`；brain 只能 exec 測試 namespace。結束後三個 node Ready，兩個 sandbox namespace 都沒有殘留 Pod，三個 Deployment 縮為 0。
+- 未修（記錄於 security.md 已知限制）：每次 exec 前不比對 Pod UID、advisory lock 取得後不再檢查、恢復兩筆交易之間 DB 中斷需重啟 coordinator、檔案面板提交失敗的寫入可能隨下一個任務提交、Gradio 下載 URL、api 與 brain 共用 RustFS 憑證、brain 租約不代表任務有進展。
+- 公開前需使用者決定：Git 歷史仍含已移除的外部專案名稱與主機名稱，所有 commit 的作者 email 為個人信箱；檔案內容已清除，歷史要另開乾淨 repo 或由使用者自行改寫。沒有 LICENSE 檔。
+
+### 2026-12-10 — GitHub Actions CI 與 GHCR — Claude Code
+
+- 範圍：使用者要求只在 GitHub Actions 跑可在 runner 上執行的重要測試，通過後建置 container 並推到 GHCR（含 tag）。AGENTS.md 原把 GitHub Actions／GHCR 列為最後的延伸項目，此為使用者最新指示。
+- 變更：新增 `.github/workflows/ci.yml`（`lint` → `uv lock --check`、`requirements.txt` 一致、ruff；`test` → PostgreSQL 17.12 service container 跑 `pytest -m "not integration"`；`images` → 前兩者通過後建 app／sandbox image、smoke test，只有 push 到 `main` 或 `v*` tag 才以 `GITHUB_TOKEN` 推到 `ghcr.io/<owner>/kubeagent-{app,sandbox}`，tag 為 `sha-<short>`、`main`、`latest`、`X.Y.Z`、`X.Y`）。第三方 Action 固定到 commit SHA；kubectl v1.37.2 以固定 SHA-256 驗證（與主機上的 binary 相同）。新增 `scripts/stage_app_image.sh`，`build_app_image.sh` 改用它，本機與 CI 使用相同的 build context；`requirements-app.txt` 改由 stdout 寫出，修正原本 uv 標頭含 `mktemp` 路徑、使內容 hash（image tag）每次不同的問題（兩次整理 hash 相同：`529751b7`）。`tests/conftest.py`：`KUBEAGENT_TEST_REQUIRE_DB=1` 時 DB 不可用會讓測試失敗而非 skip。
+- 驗證：乾淨副本（無 `.env`、無 cluster）以 act 0.2.88（`catthehacker/ubuntu:act-24.04`）執行：`lint` 通過；`test` 241 passed、0 skipped（63 s）；`images`（pull_request 事件，只建置）app／sandbox image 建置成功，smoke test 通過（CLI usage、kubectl v1.37.2、uid 10002／10001、pytest 9.2.0、git 2.47.3）。反向檢查：`KUBEAGENT_TEST_REQUIRE_DB=1` 加上錯誤的 DB URL 時，3 個 DB 測試為 error；未設定時為 skip。
+- 未驗證：`docker/metadata-action` 需要 GitHub token，act 中無法執行（已在副本中跳過此步驟後驗證其餘步驟）；GHCR login／push 與實際 tag 只能 push 到 GitHub 後確認。integration tests（kind＋gVisor）不在 CI。
+- GitHub 實測：使用者同意後經 SSH push `2672d86` 到 `main`，run 48373031202（push 事件）三個 job 全部成功，`images` job 約 2.5 分鐘；GHCR 可匿名讀取 `kxiangw/kubeagent-app` 與 `kxiangw/kubeagent-sandbox` 的 tag：`main`、`latest`、`sha-2672d86`。semver tag（`v*`）尚未實測。L3（kind integration 上 CI）延後討論。
+
+### 2026-12-10 — CI 路徑過濾與各 image 依內容發佈 — Claude Code
+
+- 範圍：使用者要求只有關鍵檔案變更才觸發 CI／GHCR，且每個 image 只在自己的內容變更時才上傳。
+- 變更：workflow 的 push／pull_request 加上 `paths` 白名單（src、tests、config、examples、docker、experiments 的 `.py`、依賴檔、`scripts/stage_app_image.sh`、CI 本身），`v*` tag 不受影響。新增 `.github/scripts/context_hash.sh`（build context 內容 hash）、`ghcr_digest.sh`（查 GHCR manifest digest，失敗時回空值）、`image_plan.sh`（`ctx-<hash>` 存在且與 `latest` 同 digest 才略過；release tag 一律建置）。sandbox 改用只含 Dockerfile 的 context。image 新增 tag `ctx-<hash>` 與 label `io.kubeagent.context-hash`。
+- 修正：檔案排序原本受 locale 影響，本機（en_US.UTF-8）與 runner（C）算出不同 hash；`context_hash.sh` 與 `build_app_image.sh` 改為 `LC_ALL=C sort`，修正後本機與 act 都是 app `a144bbdd9db8c266`、sandbox `1a63ce93eb230d48`。
+- 驗證：`ghcr_digest.sh` 對真實 GHCR 取得 `latest`／`main`／`sha-2672d86` 的相同 digest，不存在的 tag 或 package 回空值，錯誤 token 會改用匿名查詢；`image_plan.sh` 以 stub 測三種情況（相同→略過、`latest` 不同→建置、無 ctx→建置）；act（pull_request）三個 job 成功，241 passed，兩個 image 建置並通過 smoke test。
+- GitHub 實測：push `2ef25bd` 觸發 run 48377000985，三個 job 成功；GHCR 上首次建立 `ctx-a144bbdd9db8c266`（app）與 `ctx-1a63ce93eb230d48`（sandbox），與本機預測的 hash 相同，另有 `sha-2ef25bd`、`main`、`latest`。之後在本機對真實 GHCR 執行 `image_plan.sh`，兩個 image 皆為 `build=false`（`latest` 即該 ctx）；修改 context 中一個檔案後 app 變為 `build=true`。本筆紀錄的 commit 只改文件，用來驗證路徑過濾不觸發 CI。
+
+### 2026-12-10 — Cloudflare Tunnel 對外公開 — Claude Code
+
+- 範圍：使用者要求以 `kubeagent.kxiangw.dev` 對外公開，由 Cloudflare 負責轉發與防護；不做 app 端的登入限制（曾實作後依使用者指示撤回，app 程式碼未變）。
+- 變更：`deploy/kubernetes/cloudflared.yaml`（cloudflared 2026.12.0 固定 digest、2 副本、uid 65532、唯讀 rootfs、無 SA token、token 以 Secret 檔案掛載、`/ready` probe）；`networkpolicy.yaml` 新增 `api-ingress-tunnel-only`（api 只接受 cloudflared 與 node network 的 kubelet probe）與 `cloudflared-edge-only`（只能連 DNS、api:8000、公開 IP 的 7844/443，排除私有、CGNAT、loopback、link-local）；`scripts/deploy_tunnel.sh`（token 從 `.local/secrets/cloudflare-tunnel-token` 或 stdin 經 stdin 建 Secret，不印出、不經 argv，先檢查 token 格式，再套用 policy 與 Deployment）；setup.md 新增 Cloudflare 後台步驟與建議防護。
+- 驗證（真實 kind）：重新部署三個角色後，以 app image 建兩個測試 Pod 探測。帶 `app=kubeagent-cloudflared` 的 Pod：api svc、Cloudflare edge 198.41.192.27:7844、api.cloudflare.com:443 可連；PostgreSQL、example.com:80、區網閘道 192.168.0.1、Docker 主機 172.18.0.1 皆 timeout。無 label 的 Pod 連 api timeout。port-forward 的 `/health`、`/ui` 正常，api readiness 正常。`deploy_tunnel.sh` 無 token、token 格式錯誤時皆拒絕且未部署。測試 Pod 已刪除。
+- 外部實測：使用者在 Cloudflare（Networking → Tunnels）建立 tunnel 與 published application route（`http://kubeagent-api.kubeagent-system.svc.cluster.local:8000`）。`deploy_tunnel.sh` 部署後兩個 connector Ready，precheck 的 QUIC（UDP 7844）與 HTTP/2 皆通過，共 8 條連線。https://kubeagent.kxiangw.dev：`/health` 200（`server: cloudflare`）、`/` 307 到 `/ui`、`/ui/` 200、Gradio config 的 root 為 `https://kubeagent.kxiangw.dev/ui`（不需調整 uvicorn）、錯誤密碼 401；以 demo 帳號經 REST 登入並讀取 `/actor/me`，以 gradio_client 經 queue 呼叫 `/do_login` 成功。DNS 記錄剛建立時前兩次連線失敗，之後正常。
+- 安全：token 只存在 `.local/secrets/cloudflare-tunnel-token`（600、git-ignored）與 Secret `kubeagent-cloudflared`；tracked 檔案、Git 歷史、app image 的 `/app` 搜尋皆無。token 曾貼在對話中，已建議使用者在 Cloudflare 更換後重跑 `deploy_tunnel.sh`。HTTP 未強制轉 HTTPS（使用者可在 Cloudflare 開啟 Always Use HTTPS）。
+
+### 2026-12-10 — Demo 用 idle timeout 30 秒 — Claude Code
+
+- 使用者決定：為了錄製 Demo，`config/kubeagent.yaml` 的 `idle_timeout_seconds` 改為 30；程式預設（規格值）仍為 60。`tests/integration/test_p4b_suspend_resume.py` 改為明確指定 60 秒，正式驗收不受 Demo 設定影響（本次未重跑該整合測試）。demo.md、configuration.md、README 同步更新。
+- 驗證：`python -m kubeagent.config show` 為 30.0；unit 157 passed；重建 image 並部署後，經 https://kubeagent.kxiangw.dev 的 `/actor/me` 回報 `idle_timeout_seconds: 30.0`，coordinator Pod 內讀到的設定也是 30.0。
+
+### 2026-12-10 — Demo 關閉提早回收 — Claude Code
+
+- 使用者決定：`config/kubeagent.yaml` 的 `idle_reclaim_when_queued` 改為 false，閒置的 Actor 保有 Pod 直到 30 秒逾時，讓 Demo 能展示閒置保留；程式預設仍為 true。`tests/runtime/test_sandbox_pool.py` 的 fixture 與 `experiments/roles_host_check.py`（host 模式）改為明確開啟提早回收，繼續驗證該功能（叢集模式的 roles_host_check 會使用 image 內的設定，需另行開啟）。demo.md（Demo 2 改為等 `IDLE_TIMEOUT`）、configuration.md、README 同步更新。
+- 驗證：unit＋runtime＋API 241 passed（臨時 PostgreSQL）、ruff 通過；重建並部署後，經 https://kubeagent.kxiangw.dev 的 `/actor/me` 為 `idle_reclaim_when_queued: false`、`idle_timeout_seconds: 30.0`，coordinator Pod 內為 30.0／False。
+
+### 2026-12-10 — 維持 standby Pod — Claude Code
+
+- 使用者決定維持 `standby_min: 1`（預建 1 個備用 Pod），Demo 改為觀察 Pod 數由 2 變 1；撤回前一個把 `standby_min` 改為 0 的 commit（7aaf511）。
+
+### 2026-12-11 — 專案收尾與文件整理 — Claude Code
+
+- 範圍：12/10 Demo 完成後，使用者要求整理專案並完善 Markdown 文件。程式碼未修改。
+- 文件：
+  - PROGRESS：「目前狀態」改為最終狀態；12/09、12/10 紀錄依時間排序，範本移到最後。
+  - PROJECT_SPEC：§15 註明已併入 `main`；§14、§15 依編號排列；§12 指向 README 的實際目錄；§15.5 補上 Cloudflare Tunnel。
+  - IMPLEMENTATION_PLAN：T 段與 P8 標示完成狀況；Final MVP checklist 依 PROGRESS 勾選。
+  - AGENTS.md：註明 Demo 已完成、目標架構與 warm pool 已在 `main`（移除「不預建 warm pool」「`main` 維持 MVP 版本」等過時敘述）。
+  - README 補上狀態、實驗結果摘要與文件表。security.md 修正：`/docs` 實際已關閉。testing.md 補上 `pool_smoke`、`roles_host_check` 的用法與注意事項。api.md 補上叢集模式的存取方式。WORKER_OPTIMIZATION 補上 T1 實測結果。
+- 驗證：`make lint` 通過；`make test` 241 passed、22 deselected；以腳本檢查所有 tracked md 的相對連結與錨點，0 個失效；在 tracked 檔案與 Git 歷史中搜尋 API key、token、私鑰格式，沒有符合的結果。
+
+## Known decisions / constraints
+
+See AGENTS.md and PROJECT_SPEC.md. No Redis, no third-party agent runtime, no Go, no process snapshot. 3 default / 5 max Actors, 2 default / 3 max sandbox slots, 60s idle (code default; the demo config uses 30s). Optional CI/CD/monitoring last. Keep all core decisions in SPEC; do not fork contradictory instructions here.
+
 ## Session log template (append actual entries)
 
 ### YYYY-MM-DD — Phase Px — Codex / Claude Code
@@ -314,75 +404,3 @@ Valid status: NOT STARTED / IN PROGRESS / BLOCKED / VERIFIED / DEFERRED. VERIFIE
 - Design decisions and reason (if changed):
 - Commit message / hash (if already available):
 - Next exact step:
-
-## Known decisions / constraints
-
-See AGENTS.md and PROJECT_SPEC.md. No Redis, no third-party agent runtime, no Go, no process snapshot. 3 default / 5 max Actors, 2 default / 3 max sandbox slots, 60s idle. Optional CI/CD/monitoring last. Keep all core decisions in SPEC; do not fork contradictory instructions here.
-
-### 2026-12-10 — GitHub Actions CI 與 GHCR — Claude Code
-
-- 範圍：使用者要求只在 GitHub Actions 跑可在 runner 上執行的重要測試，通過後建置 container 並推到 GHCR（含 tag）。AGENTS.md 原把 GitHub Actions／GHCR 列為最後的延伸項目，此為使用者最新指示。
-- 變更：新增 `.github/workflows/ci.yml`（`lint` → `uv lock --check`、`requirements.txt` 一致、ruff；`test` → PostgreSQL 17.12 service container 跑 `pytest -m "not integration"`；`images` → 前兩者通過後建 app／sandbox image、smoke test，只有 push 到 `main` 或 `v*` tag 才以 `GITHUB_TOKEN` 推到 `ghcr.io/<owner>/kubeagent-{app,sandbox}`，tag 為 `sha-<short>`、`main`、`latest`、`X.Y.Z`、`X.Y`）。第三方 Action 固定到 commit SHA；kubectl v1.37.2 以固定 SHA-256 驗證（與主機上的 binary 相同）。新增 `scripts/stage_app_image.sh`，`build_app_image.sh` 改用它，本機與 CI 使用相同的 build context；`requirements-app.txt` 改由 stdout 寫出，修正原本 uv 標頭含 `mktemp` 路徑、使內容 hash（image tag）每次不同的問題（兩次整理 hash 相同：`529751b7`）。`tests/conftest.py`：`KUBEAGENT_TEST_REQUIRE_DB=1` 時 DB 不可用會讓測試失敗而非 skip。
-- 驗證：乾淨副本（無 `.env`、無 cluster）以 act 0.2.88（`catthehacker/ubuntu:act-24.04`）執行：`lint` 通過；`test` 241 passed、0 skipped（63 s）；`images`（pull_request 事件，只建置）app／sandbox image 建置成功，smoke test 通過（CLI usage、kubectl v1.37.2、uid 10002／10001、pytest 9.2.0、git 2.47.3）。反向檢查：`KUBEAGENT_TEST_REQUIRE_DB=1` 加上錯誤的 DB URL 時，3 個 DB 測試為 error；未設定時為 skip。
-- 未驗證：`docker/metadata-action` 需要 GitHub token，act 中無法執行（已在副本中跳過此步驟後驗證其餘步驟）；GHCR login／push 與實際 tag 只能 push 到 GitHub 後確認。integration tests（kind＋gVisor）不在 CI。
-- GitHub 實測：使用者同意後經 SSH push `2672d86` 到 `main`，run 48373031202（push 事件）三個 job 全部成功，`images` job 約 2.5 分鐘；GHCR 可匿名讀取 `kxiangw/kubeagent-app` 與 `kxiangw/kubeagent-sandbox` 的 tag：`main`、`latest`、`sha-2672d86`。semver tag（`v*`）尚未實測。L3（kind integration 上 CI）延後討論。
-
-### 2026-12-10 — 維持 standby Pod — Claude Code
-
-- 使用者決定維持 `standby_min: 1`（預建 1 個備用 Pod），Demo 改為觀察 Pod 數由 2 變 1；撤回前一個把 `standby_min` 改為 0 的 commit（7aaf511）。
-
-### 2026-12-10 — Demo 關閉提早回收 — Claude Code
-
-- 使用者決定：`config/kubeagent.yaml` 的 `idle_reclaim_when_queued` 改為 false，閒置的 Actor 保有 Pod 直到 30 秒逾時，讓 Demo 能展示閒置保留；程式預設仍為 true。`tests/runtime/test_sandbox_pool.py` 的 fixture 與 `experiments/roles_host_check.py`（host 模式）改為明確開啟提早回收，繼續驗證該功能（叢集模式的 roles_host_check 會使用 image 內的設定，需另行開啟）。demo.md（Demo 2 改為等 `IDLE_TIMEOUT`）、configuration.md、README 同步更新。
-- 驗證：unit＋runtime＋API 241 passed（臨時 PostgreSQL）、ruff 通過；重建並部署後，經 https://kubeagent.kxiangw.dev 的 `/actor/me` 為 `idle_reclaim_when_queued: false`、`idle_timeout_seconds: 30.0`，coordinator Pod 內為 30.0／False。
-
-### 2026-12-10 — Demo 用 idle timeout 30 秒 — Claude Code
-
-- 使用者決定：為了錄製 Demo，`config/kubeagent.yaml` 的 `idle_timeout_seconds` 改為 30；程式預設（規格值）仍為 60。`tests/integration/test_p4b_suspend_resume.py` 改為明確指定 60 秒，正式驗收不受 Demo 設定影響（本次未重跑該整合測試）。demo.md、configuration.md、README 同步更新。
-- 驗證：`python -m kubeagent.config show` 為 30.0；unit 157 passed；重建 image 並部署後，經 https://kubeagent.kxiangw.dev 的 `/actor/me` 回報 `idle_timeout_seconds: 30.0`，coordinator Pod 內讀到的設定也是 30.0。
-
-### 2026-12-10 — Cloudflare Tunnel 對外公開 — Claude Code
-
-- 範圍：使用者要求以 `kubeagent.kxiangw.dev` 對外公開，由 Cloudflare 負責轉發與防護；不做 app 端的登入限制（曾實作後依使用者指示撤回，app 程式碼未變）。
-- 變更：`deploy/kubernetes/cloudflared.yaml`（cloudflared 2026.12.0 固定 digest、2 副本、uid 65532、唯讀 rootfs、無 SA token、token 以 Secret 檔案掛載、`/ready` probe）；`networkpolicy.yaml` 新增 `api-ingress-tunnel-only`（api 只接受 cloudflared 與 node network 的 kubelet probe）與 `cloudflared-edge-only`（只能連 DNS、api:8000、公開 IP 的 7844/443，排除私有、CGNAT、loopback、link-local）；`scripts/deploy_tunnel.sh`（token 從 `.local/secrets/cloudflare-tunnel-token` 或 stdin 經 stdin 建 Secret，不印出、不經 argv，先檢查 token 格式，再套用 policy 與 Deployment）；setup.md 新增 Cloudflare 後台步驟與建議防護。
-- 驗證（真實 kind）：重新部署三個角色後，以 app image 建兩個測試 Pod 探測。帶 `app=kubeagent-cloudflared` 的 Pod：api svc、Cloudflare edge 198.41.192.27:7844、api.cloudflare.com:443 可連；PostgreSQL、example.com:80、區網閘道 192.168.0.1、Docker 主機 172.18.0.1 皆 timeout。無 label 的 Pod 連 api timeout。port-forward 的 `/health`、`/ui` 正常，api readiness 正常。`deploy_tunnel.sh` 無 token、token 格式錯誤時皆拒絕且未部署。測試 Pod 已刪除。
-- 外部實測：使用者在 Cloudflare（Networking → Tunnels）建立 tunnel 與 published application route（`http://kubeagent-api.kubeagent-system.svc.cluster.local:8000`）。`deploy_tunnel.sh` 部署後兩個 connector Ready，precheck 的 QUIC（UDP 7844）與 HTTP/2 皆通過，共 8 條連線。https://kubeagent.kxiangw.dev：`/health` 200（`server: cloudflare`）、`/` 307 到 `/ui`、`/ui/` 200、Gradio config 的 root 為 `https://kubeagent.kxiangw.dev/ui`（不需調整 uvicorn）、錯誤密碼 401；以 demo 帳號經 REST 登入並讀取 `/actor/me`，以 gradio_client 經 queue 呼叫 `/do_login` 成功。DNS 記錄剛建立時前兩次連線失敗，之後正常。
-- 安全：token 只存在 `.local/secrets/cloudflare-tunnel-token`（600、git-ignored）與 Secret `kubeagent-cloudflared`；tracked 檔案、Git 歷史、app image 的 `/app` 搜尋皆無。token 曾貼在對話中，已建議使用者在 Cloudflare 更換後重跑 `deploy_tunnel.sh`。HTTP 未強制轉 HTTPS（使用者可在 Cloudflare 開啟 Always Use HTTPS）。
-
-### 2026-12-10 — CI 路徑過濾與各 image 依內容發佈 — Claude Code
-
-- 範圍：使用者要求只有關鍵檔案變更才觸發 CI／GHCR，且每個 image 只在自己的內容變更時才上傳。
-- 變更：workflow 的 push／pull_request 加上 `paths` 白名單（src、tests、config、examples、docker、experiments 的 `.py`、依賴檔、`scripts/stage_app_image.sh`、CI 本身），`v*` tag 不受影響。新增 `.github/scripts/context_hash.sh`（build context 內容 hash）、`ghcr_digest.sh`（查 GHCR manifest digest，失敗時回空值）、`image_plan.sh`（`ctx-<hash>` 存在且與 `latest` 同 digest 才略過；release tag 一律建置）。sandbox 改用只含 Dockerfile 的 context。image 新增 tag `ctx-<hash>` 與 label `io.kubeagent.context-hash`。
-- 修正：檔案排序原本受 locale 影響，本機（en_US.UTF-8）與 runner（C）算出不同 hash；`context_hash.sh` 與 `build_app_image.sh` 改為 `LC_ALL=C sort`，修正後本機與 act 都是 app `a144bbdd9db8c266`、sandbox `1a63ce93eb230d48`。
-- 驗證：`ghcr_digest.sh` 對真實 GHCR 取得 `latest`／`main`／`sha-2672d86` 的相同 digest，不存在的 tag 或 package 回空值，錯誤 token 會改用匿名查詢；`image_plan.sh` 以 stub 測三種情況（相同→略過、`latest` 不同→建置、無 ctx→建置）；act（pull_request）三個 job 成功，241 passed，兩個 image 建置並通過 smoke test。
-- GitHub 實測：push `2ef25bd` 觸發 run 48377000985，三個 job 成功；GHCR 上首次建立 `ctx-a144bbdd9db8c266`（app）與 `ctx-1a63ce93eb230d48`（sandbox），與本機預測的 hash 相同，另有 `sha-2ef25bd`、`main`、`latest`。之後在本機對真實 GHCR 執行 `image_plan.sh`，兩個 image 皆為 `build=false`（`latest` 即該 ctx）；修改 context 中一個檔案後 app 變為 `build=true`。本筆紀錄的 commit 只改文件，用來驗證路徑過濾不觸發 CI。
-
-### 2026-12-09 — 完整性檢查與公開前整理 — Claude Code + Codex（branch `feat/target-architecture`）
-
-- 範圍：使用者決定移除 T4（工具通道維持 `kubectl exec`，理由見 SPEC §15.4），並要求整個 repo 公開前做完整性檢查。Codex（gpt-6.2-astra，effort high，read-only）做兩輪全 repo review（第 1 輪 35 項、第 2 輪 17 項），由 Claude Code 判斷、修正與驗證。
-- 文件：移除所有外部專案名稱與連結、T4 與主機名稱；README、demo／setup／testing／configuration／security 指南對齊目前三角色架構；SPEC §15.4 不再宣稱每次 exec 前比對 Pod UID。
-- 修正：run_task 結果套用失敗時重設 `processed_at` 讓下一輪重試；快速節點判定只採計被 fence 的 RELEASING slot；coordinator／serve／reset-demo 以 PostgreSQL advisory lock 防止同一 DB 有兩個 coordinator；restore 只在 S3 確認物件不存在時才將 recovery point 判為無效（其他 S3 錯誤則保留並失敗），有候選或 pointer 時不回到 seed，標記無效前核對 epoch；archive 限制整個解壓串流（含 PAX header），讀到 gzip 結尾以驗證 CRC，拒絕 tar 結束標記後的資料與「檔案位於隱含目錄路徑」；sandbox 內的平台 helper 改用 `python3 -I`；Gradio 單檔上限，上傳先檢查檔案數；RBAC 移除 Node ClusterRole，Lease 只給 list、scale 只給 get/patch，部署時撤銷舊 ClusterRole 與舊 sandbox namespace 的 RoleBinding；部署腳本檢查 sandbox namespace（PSS restricted、default-deny）並 rollout restart；image 只收 Git 追蹤的檔案，tag 加內容 hash；`scripts/py` 只使用匯入本 checkout 的 interpreter；驗證腳本拒絕 Demo 的 namespace／DB／bucket、核對實際 DB URL、只 pause kind 專案的 worker，live 檢查要求非 scripted provider；experiments harness 依設定的 namespace 清理。
-- 驗證：`.venv/bin/python -m pytest -q -m "not integration"` 241 passed、ruff 通過；`roles_host_check --node-pause`（host 模式）22/22，node pause 47.5 s；重建 image 部署到 `kubeagent-sandbox-t` 後 `roles_host_check --cluster --node-pause --live` 27/27：brain 刪除 28.0 s 租約到期→fence→新 Pod 完成、node pause 47.6 s 在另一 node 完成、live Gemini 修 bug、brain 1→2→1。`kubectl auth can-i`：coordinator 不能讀 Node、只能 scale `kubeagent-brain`；brain 只能 exec 測試 namespace。結束後三個 node Ready，兩個 sandbox namespace 都沒有殘留 Pod，三個 Deployment 縮為 0。
-- 未修（記錄於 security.md 已知限制）：每次 exec 前不比對 Pod UID、advisory lock 取得後不再檢查、恢復兩筆交易之間 DB 中斷需重啟 coordinator、檔案面板提交失敗的寫入可能隨下一個任務提交、Gradio 下載 URL、api 與 brain 共用 RustFS 憑證、brain 租約不代表任務有進展。
-- 公開前需使用者決定：Git 歷史仍含已移除的外部專案名稱與主機名稱，所有 commit 的作者 email 為個人信箱；檔案內容已清除，歷史要另開乾淨 repo 或由使用者自行改寫。沒有 LICENSE 檔。
-
-### 2026-12-09 — T3 In-cluster deployment — Claude Code（branch `feat/target-architecture`）
-
-- 變更：`docker/app.Dockerfile`（python:3.12 slim 固定 digest、uid 10002、唯讀 rootfs、含 host 的 kubectl 作為工具通道）；`scripts/build_app_image.sh`（tag＝commit，載入 control-plane）；`deploy/kubernetes/app.tmpl.yaml`（三個 ServiceAccount、最小 RBAC、ConfigMap 叢集內 DNS、三個 Deployment 只排 system node、api Service）；`scripts/deploy_app.sh`（Secret 由 stdin 建立，不經 argv；無 LLM key 時警告）。設定 `kube_in_cluster`（`kubectl exec` 不帶 `--context`、RealKube 用 ServiceAccount）、`brain_min_replicas`／`brain_max_replicas`／`brain_jobs_per_replica`（1）／`brain_scale_down_seconds`（30）；`runtime/brain_scaler.py`（未處理 job 數→副本數，擴展立即、縮減需持續 30 s，事件 `BRAIN_SCALED`）；brain worker id 以 host 名稱開頭；`config shell` 匯出 `SANDBOX_NAMESPACE`、`POSTGRES_DB`，LLM key 只在 `--llm-keys` 時匯出。
-- 修正（叢集內第 1 輪發現）：brain 的工具呼叫先於 probe 發現 sandbox 失聯時，Actor 已是 RECOVERING、不再被 probe，恢復要等 60 s 刪除確認逾時（98.2 s 才完成、無 `NODE_FAILURE_CONFIRMED`）。health monitor 現在也檢查 RELEASING slot 所在 Node 的 Lease；過期即確認 Node 故障，等待中的刪除確認看到 Node 被排除就提早結束（仍 quarantine，fail closed）。修正後叢集內 53.7 s、host 47.5 s。此路徑 main 也有，Demo 版本未改。
-- 驗證：見 tracker。第 1 輪 20/23（上述競態；Demo 2 的 run-tests job 僅約 1 s，scaler 每 2 s 檢查一次看不到 2 個並行 job，改用兩個長任務的專用情境驗證擴縮）；第 2 輪 25/26（部署時 shell 的 `VIRTUAL_ENV` 指向 main checkout，`scripts/py` 執行 main 的 `config shell`，LLM Secret 為空；以 `PYTHON=<worktree>/.venv/bin/python` 重新部署並在 setup.md 註記）；第 3 輪 26/26。每輪結束腳本把三個 Deployment 縮到 0，測試 namespace 無殘留 Pod、node 未 pause。
-- 限制：brain 有 sandbox namespace 的 `pods/exec`（工具通道，SPEC §15.4）；image 內的 kubectl 是 host 二進位檔複製；部署腳本每次套用 manifest 會把 brain 副本數重設為 1；UI 以 port-forward 存取。
-
-### 2026-12-09 — T2 Coordinator / brain split — Claude Code + Codex（branch `feat/target-architecture`）
-
-- 實作：Codex 先完成 `runtime/context.py` 與 `brain/worker.py` 雛形後遇用量上限；其餘由 Claude Code 完成並審查。
-- 變更：PostgreSQL `brain_jobs`（restore／run_task／checkpoint；每個 Actor 最多一個未處理 job；`FOR UPDATE SKIP LOCKED` 認領、只認領 epoch 仍為目前 lease 的 job；lease＋heartbeat；`NOTIFY kubeagent_jobs`）；`BrainWorker` 寫回前核對認領者與 lease，被拒時記 `STALE_RESULT_REJECTED`；controller 的 restore／checkpoint job 由建立它的 thread 等待結果，run_task 結果由 `jobs_tick` 套用；brain lease 過期→`BRAIN_LEASE_EXPIRED`→fence→新 Pod 從 recovery point 繼續（不在原 Pod 重跑）；fence 時退休舊 epoch 的 job；startup reconcile 關閉所有未處理 job。設定 `brain_concurrency`（預設 actor_count＋sandbox_slots）、`job_lease_seconds` 30、`job_heartbeat_seconds` 10。`python -m kubeagent.app coordinator|brain|api` 與對應 Makefile target；`serve` 仍為單一程序（內嵌 brain）。
-- 測試：見 tracker。Host 驗證腳本 `experiments/roles_host_check.py` 以三個獨立程序跑在隔離環境（namespace／DB／bucket／port 皆與 Demo 分開），每次重建 DB；node pause 只操作 `kubeagent-worker*`，finally 一律 unpause，結束後三個 node 皆 Ready、測試 namespace 無殘留 Pod。
-- 限制：idle 調為 20 s 以縮短驗證（Demo 預設仍 60 s）；brain 以 kubectl exec 操作 sandbox；全套測試時 integration tests 在 `kubeagent-sandbox` 留下孤兒 Pod `ka-actor-user1-e2`（已於 12/09 經使用者同意刪除）。原因（T2 引入，main 沒有）：suspend 改為等待 brain 的 checkpoint job，但 integration fixture 先 `ctl.stop()` 才 suspend，等待立即放棄，Actor 停在 CHECKPOINTING、Pod 未刪。修正：controller 停止後 `suspend_actor` 直接拒絕且不改狀態（留給下次啟動核對），所有 integration fixture 改為先 suspend 再 stop；新增 `test_suspend_after_stop_is_refused_and_leaves_the_actor_untouched`，`tests/integration/test_workspace_files.py` 重跑 1 passed 且 namespace 無殘留 Pod。注意：integration tests 使用 `kubeagent-sandbox`，且每個測試的啟動核對會刪除該 namespace 中不認得的 Pod，Demo 進行中不可執行。
-
-### 2026-12-09 — T1 Sandbox Pool / warm pool — Claude Code + Codex（branch `feat/target-architecture`）
-
-- 實作：Codex（`codex exec`，gpt-6.2-astra，effort high，workspace-write sandbox＋network）依 PROJECT_SPEC §15.2 實作；Claude Code 審查 diff、重跑測試、真實叢集冒煙。
-- 變更：slot 狀態 `WARMING`／`STANDBY`（schema CHECK 以 idempotent migration 替換）；`standby_min`（YAML 1、程式預設 0）、`idle_reclaim_when_queued`；`pool_tick` 只在無人排隊且有 FREE slot 時補建；`_reserve_next` 優先取 STANDBY，租用前以 K8s 讀回核對 UID／Ready／未刪除／Node 未排除，再 patch lease labels（失敗只記事件）；備用遺失、Node 排除、啟動核對時先標 RELEASING 再刪除，無法確認則 quarantine；有人排隊且無空位時提早 suspend 閒置最久的 Actor（`IDLE_RECLAIM_EARLY`）；Actor Status 顯示備用數。
-- 測試：`.venv/bin/python -m pytest -q -m "not integration"` → 223 passed, 22 deselected；`ruff check src tests experiments` 通過。真實叢集：建立隔離 namespace `kubeagent-sandbox-t`（PSS restricted＋default-deny），`python -m experiments.pool_smoke` 兩次結果見 tracker。
-- 限制：尚未在真實叢集跑 agent＋workspace restore 的完整流程與 node pause（併入 T2 後 host 模式驗證）；既有 integration tests 仍指向 `kubeagent-sandbox`，Demo 前未重跑。

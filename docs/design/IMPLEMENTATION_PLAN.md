@@ -1,6 +1,6 @@
 # KubeAgent — Phased Implementation Plan v2.1
 
-> 依 [PROJECT_SPEC.md](PROJECT_SPEC.md) 與根目錄 AGENTS.md 開發。本計畫是可執行的順序與驗收條件，不代表已有任何實作成果。每個 Phase 都是獨立 Git commit checkpoint；每完成一個主要方向即驗收、更新 PROGRESS、commit，禁止集中到專題完成後才 commit。
+> 依 [PROJECT_SPEC.md](PROJECT_SPEC.md) 與根目錄 AGENTS.md 開發。本計畫是可執行的順序與驗收條件，本身不代表實作成果；各階段的實際驗收結果見 [PROGRESS.md](../project/PROGRESS.md)，最終狀態見文末 checklist。每個 Phase 都是獨立 Git commit checkpoint；每完成一個主要方向即驗收、更新 PROGRESS、commit，禁止集中到專題完成後才 commit。
 
 ## Deadline and delivery priority
 
@@ -248,16 +248,16 @@ P4、P5、P6 刻意分成各自可測的主要方向，以符合階段性 commit
 ## P8 — Optional (only if all core functions pass)
 
 每個延伸方向單獨驗收、單獨 commit：
-- Worker 執行容量延伸。核心與 Demo 驗收穩定後，依[後續設計與採納條件](WORKER_OPTIMIZATION.md)評估預建乾淨 Pod 或常駐 Worker＋獨立 Actor sandbox。Warm Pool 若驗收通過，提交 `feat: add clean sandbox warm pool`。
+- Worker 執行容量延伸。核心與 Demo 驗收穩定後，依[後續設計與採納條件](WORKER_OPTIMIZATION.md)評估預建乾淨 Pod 或常駐 Worker＋獨立 Actor sandbox。（已以 T1 實作 Warm Pool，見下方 T 段。）
 - Dynamic autoscaling（`feat: scale sandbox capacity from queue demand`）：仍遵守最多 3 slots。
-- GitHub Actions / GHCR（`feat: add automated cluster integration tests`）：公開/私有 registry credentials 僅用 Secrets；不 push 未授權變更。
+- GitHub Actions / GHCR（`feat: add automated cluster integration tests`）：公開/私有 registry credentials 僅用 Secrets；不 push 未授權變更。（12/10 已完成 lint、非整合測試與 GHCR image 發佈；kind integration tests 上 CI 仍延後。）
 - Skaffold（`feat: add local container development workflow`）：不能影響 MVP 手動部署方式。
 - Argo CD（`feat: add GitOps deployment workflow`）：versioned tags、狀態相容、safe drain/upgrade 驗證；不把 push image 視為自動 rollout。
 - Prometheus/Grafana（`feat: add runtime metrics and monitoring`）：僅在有時間且 metrics 有價值時。
 
-## T — Target architecture track（branch `feat/target-architecture`）
+## T — Target architecture track
 
-2026-12-09 使用者要求依目標架構（[PROJECT_SPEC §15](PROJECT_SPEC.md#15-target-architecture-v3branch-feattarget-architecture)）完成專案，在獨立 branch 實作，`main` 保持 Demo 版本。程式可由 Codex 代工，由 Claude Code 驗證與 commit。每個 T 階段獨立驗收、更新 PROGRESS、commit。叢集整合測試不得在 12/10 Demo 前改動 `kubeagent` 叢集上 Demo 用的狀態（image tag、NetworkPolicy、storage 資料）；需要叢集的驗收排在 Demo 之後或經使用者同意。
+2026-12-09 使用者要求依目標架構（[PROJECT_SPEC §15](PROJECT_SPEC.md#15-target-architecture-v3)）完成專案，先在獨立 branch `feat/target-architecture` 實作，`main` 保持 Demo 版本。T1–T3 驗收後已於 12/10 Demo 前併入 `main`。程式可由 Codex 代工，由 Claude Code 驗證與 commit。每個 T 階段獨立驗收、更新 PROGRESS、commit。叢集整合測試不得在 12/10 Demo 前改動 `kubeagent` 叢集上 Demo 用的狀態（image tag、NetworkPolicy、storage 資料）；需要叢集的驗收排在 Demo 之後或經使用者同意。
 
 | Phase | 內容 | 驗收 | Commit |
 |---|---|---|---|
@@ -269,15 +269,18 @@ P4、P5、P6 刻意分成各自可測的主要方向，以符合階段性 commit
 
 ## Final MVP checklist
 
-- [ ] P0：repository / preflight / dependency lock
-- [ ] P1：real kind multi-node + verified gVisor + enforced network policy + durable storage
-- [ ] P2：actor capacity & transaction-safe allocation
-- [ ] P3：Python coding tools & real execution events
-- [ ] P4a：consistent committed workflow/workspace recovery point
-- [ ] P4b：60s suspend & resume
-- [ ] P5a：Pod failure recovery and fencing
-- [ ] P5b：Node pause recovery and fast detection（優先強化；未完成明列，不阻塞核心）
-- [ ] P6a：single-page UI
-- [ ] P6b：actual security verification
-- [ ] P7：core reproducible experiments and final demo（擴展實驗矩陣延後）
-- [ ] 每個已完成主要方向均有 Git commit（`add:`/`feat:`），無秘密資訊進 Git
+2026-12-11 收尾時的狀態，證據見 PROGRESS 的 Milestone tracker 與 Session log。
+
+- [x] P0：repository / preflight / dependency lock
+- [x] P1：real kind multi-node + verified gVisor + enforced network policy + durable storage
+- [x] P2：actor capacity & transaction-safe allocation
+- [x] P3：Python coding tools & real execution events
+- [x] P4a：consistent committed workflow/workspace recovery point
+- [x] P4b：60s suspend & resume（正式 60 秒整合測試；Demo 設定為 30 秒）
+- [x] P5a：Pod failure recovery and fencing
+- [x] P5b：Node pause recovery and fast detection
+- [x] P6a：single-page UI
+- [x] P6b：actual security verification（OOM 矩陣延後）
+- [x] P7：core reproducible experiments and final demo（50 MiB 與重複實驗矩陣延後）
+- [x] T1–T3：Sandbox Pool、coordinator／brain 拆分、叢集內部署
+- [x] 每個已完成主要方向均有 Git commit（`add:`/`feat:`），無秘密資訊進 Git

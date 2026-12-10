@@ -3,7 +3,7 @@
 **KubeAgent: A Fault-Tolerant and Sandboxed Coding Agent Execution Platform on Kubernetes**  
 基於 Kubernetes 的容錯式 Coding Agent 沙箱執行平台
 
-本文件承接計畫書 v2.0，經 v2.1 時程及技術審核修訂。Demo 目標 2026-12-10（確切時段未確認），建議 12/09 功能凍結。先依 AGENTS.md 的 MVP 優先級驗收，完整強化項目仍保留為後續目標。以下均為規劃及驗收目標，未宣稱已部署。文末列出交接時補充的實作決策與仍須 PoC 的項目。
+本文件承接計畫書 v2.0，經 v2.1 時程及技術審核修訂。Demo 目標 2026-12-10（確切時段未確認），建議 12/09 功能凍結。先依 AGENTS.md 的 MVP 優先級驗收，完整強化項目仍保留為後續目標。§1–§13 是原始規劃與驗收目標；§15 是 2026-12-09 決定的目標架構，已實作並併入 `main`，與前面章節不同之處以 §15 為準。實際完成項目與量測結果見 [PROGRESS.md](../project/PROGRESS.md)。
 
 ## 1. 目標與非目標
 
@@ -336,6 +336,8 @@ KubeAgent/
 └── .env.example (placeholder keys only)
 ```
 
+以上是規劃時的提案；實際目錄見 [README](../../README.md#目錄)。
+
 第一版兩個自行建置 image（app、sandbox）；PG/RustFS 使用固定既有 images。以實際模組需要逐步建立檔案，避免先產生大量空目錄。開發用 `docker build` → `kind load docker-image` → `kubectl apply/set image`，使用唯一版本 tag；最後有時間才建 GitOps pipeline。
 
 ## 13. Open issues and handoff refinements
@@ -344,9 +346,31 @@ KubeAgent/
 
 PoC gates：remote Docker/kind permissions；node image/containerd/runsc 相容；kindnet policy enforcement；binary exec tar 傳輸與安全還原；LangGraph explicit checkpoint ID restore 或 §8.4 核准 JSONB recovery；health probe latency/false positive；storage persistence across sandbox node failure。（原始提案時的待驗證項目，皆已於 P0–P6 驗證，結果見 PROGRESS。）無法滿足時先回報，不偷偷替換安全或容錯目標。P0 記錄實際開發機器及 Docker 權限。
 
-## 15. Target architecture v3（branch `feat/target-architecture`）
+## 14. References (from proposal)
 
-2026-12-09 使用者決定：以「共用大腦＋每個 session 一個 Sandbox Pod＋warm pool」為目標架構，在 `feat/target-architecture` branch 實作；`main` 維持 12/10 Demo 版本。Node 維持 1 control-plane＋2 worker。本節是 branch 的設計依據；與前面章節衝突時，branch 上以本節為準，`main` 仍以前面章節為準。名詞對照：Session＝Actor；Agent 大腦＝AgentRunner；控制（Coordinator）＝RuntimeController；Sandbox Pod＝slot 上的 Pod；租用＝Worker assignment（epoch）。程式識別字沿用 actor/slot，不為改名而改名。
+- kind: https://kind.sigs.k8s.io/ ; v0.24.0 release: https://github.com/kubernetes-sigs/kind/releases/tag/v0.24.0
+- Kubernetes docs / leases / network policy: https://kubernetes.io/docs/ ; https://kubernetes.io/docs/concepts/architecture/leases/ ; https://kubernetes.io/docs/concepts/services-networking/network-policies/
+- gVisor: https://gvisor.dev/docs/ ; Agent Sandbox setup reference: https://github.com/kubernetes-sigs/agent-sandbox
+- Kubernetes Python client: https://github.com/kubernetes-client/python
+- kubectl cp reference: https://kubernetes.io/docs/reference/kubectl/generated/kubectl_cp/
+- Python tarfile: https://docs.python.org/3.12/library/tarfile.html
+- LangChain / LangGraph: https://docs.langchain.com/oss/python/langchain/overview ; https://docs.langchain.com/oss/python/langgraph/overview
+- PostgreSQL: https://www.postgresql.org/docs/ ; RustFS: https://github.com/rustfs/rustfs
+- FastAPI / Gradio: https://fastapi.tiangolo.com/ ; https://www.gradio.app/
+
+### v2.1 Technical references
+
+- gVisor bundle installation (including newer helper layout): https://gvisor.dev/docs/user_guide/install/
+- containerd CRI configuration schemas: https://github.com/containerd/containerd/blob/main/docs/cri/config.md
+- kind gVisor configuration reference: https://github.com/kubernetes-sigs/agent-sandbox/blob/main/examples/quickstart/gvisor.md
+- Docker pause/unpause: https://docs.docker.com/reference/cli/docker/container/pause/ ; https://docs.docker.com/reference/cli/docker/container/unpause/
+- Docker permissions: https://docs.docker.com/engine/install/linux-postinstall/
+- Kubernetes Node Status: https://kubernetes.io/docs/reference/node/node-status/
+- LangGraph persistence and replay: https://docs.langchain.com/oss/python/langgraph/persistence
+
+## 15. Target architecture v3
+
+2026-12-09 使用者決定：以「共用大腦＋每個 session 一個 Sandbox Pod＋warm pool」為目標架構，先在 branch `feat/target-architecture` 實作（IMPLEMENTATION_PLAN T1–T3），驗收後於 12/10 Demo 前併入 `main`，即目前的實作。Node 維持 1 control-plane＋2 worker。與前面章節衝突時以本節為準。名詞對照：Session＝Actor；Agent 大腦＝AgentRunner；控制（Coordinator）＝RuntimeController；Sandbox Pod＝slot 上的 Pod；租用＝Worker assignment（epoch）。程式識別字沿用 actor/slot，不為改名而改名。
 
 ### 15.1 角色與程序
 
@@ -386,26 +410,5 @@ PoC gates：remote Docker/kind permissions；node image/containerd/runsc 相容�
 ### 15.5 部署（T3）
 
 - namespace `kubeagent-system`：三個 Deployment（api、coordinator、brain），各自 ServiceAccount 與最小 RBAC；設定與憑證由腳本從 `.env` 建立 Secret（不進 Git）；PG／RustFS 改用叢集內 Service DNS。UI 以 `kubectl port-forward` 存取。
+- 對外公開（12/10 使用者要求，延伸項目）：叢集內的 cloudflared（2 副本）以 Cloudflare Tunnel 轉發到 api Service；NetworkPolicy 讓 api 只接受 cloudflared 與 kubelet probe，cloudflared 只能連 DNS、api 與 Cloudflare 公開 IP。
 - 主機上的 `make serve`（單一程序三角色）保留為開發模式。
-
-## 14. References (from proposal)
-
-- kind: https://kind.sigs.k8s.io/ ; v0.24.0 release: https://github.com/kubernetes-sigs/kind/releases/tag/v0.24.0
-- Kubernetes docs / leases / network policy: https://kubernetes.io/docs/ ; https://kubernetes.io/docs/concepts/architecture/leases/ ; https://kubernetes.io/docs/concepts/services-networking/network-policies/
-- gVisor: https://gvisor.dev/docs/ ; Agent Sandbox setup reference: https://github.com/kubernetes-sigs/agent-sandbox
-- Kubernetes Python client: https://github.com/kubernetes-client/python
-- kubectl cp reference: https://kubernetes.io/docs/reference/kubectl/generated/kubectl_cp/
-- Python tarfile: https://docs.python.org/3.12/library/tarfile.html
-- LangChain / LangGraph: https://docs.langchain.com/oss/python/langchain/overview ; https://docs.langchain.com/oss/python/langgraph/overview
-- PostgreSQL: https://www.postgresql.org/docs/ ; RustFS: https://github.com/rustfs/rustfs
-- FastAPI / Gradio: https://fastapi.tiangolo.com/ ; https://www.gradio.app/
-
-### v2.1 Technical references
-
-- gVisor bundle installation (including newer helper layout): https://gvisor.dev/docs/user_guide/install/
-- containerd CRI configuration schemas: https://github.com/containerd/containerd/blob/main/docs/cri/config.md
-- kind gVisor configuration reference: https://github.com/kubernetes-sigs/agent-sandbox/blob/main/examples/quickstart/gvisor.md
-- Docker pause/unpause: https://docs.docker.com/reference/cli/docker/container/pause/ ; https://docs.docker.com/reference/cli/docker/container/unpause/
-- Docker permissions: https://docs.docker.com/engine/install/linux-postinstall/
-- Kubernetes Node Status: https://kubernetes.io/docs/reference/node/node-status/
-- LangGraph persistence and replay: https://docs.langchain.com/oss/python/langgraph/persistence

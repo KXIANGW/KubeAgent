@@ -1,6 +1,6 @@
 # KubeAgent
 
-在 Kubernetes 上執行 Coding Agent 的平台，提供 sandbox 隔離與故障恢復。這是虛擬化課程的專題。
+在 Kubernetes 上執行 Coding Agent 的平台，提供 sandbox 隔離與故障恢復。這是虛擬化課程的專題，已於 2026-12-10 完成 Demo。
 
 每位使用者對應一個長期存在的 Actor，Agent 的工具在短期的 gVisor sandbox Pod 中執行。平台負責分配與回收 Pod、在閒置時保存狀態，並在 Pod、節點或 Agent 程序故障後從最後提交的步驟繼續執行。
 
@@ -10,7 +10,7 @@
 
 ```mermaid
 flowchart LR
-    B[瀏覽器 /ui] --> API
+    B[瀏覽器 /ui] -->|"主機模式：127.0.0.1:8000<br/>叢集模式：Cloudflare Tunnel"| API
     subgraph Trusted[可信角色：主機上的 make serve，或 kubeagent-system 中的 Deployment]
         API[api<br/>FastAPI + Gradio]
         CO[coordinator<br/>FIFO 分配、Sandbox Pool<br/>閒置回收、故障偵測]
@@ -47,7 +47,7 @@ flowchart LR
 | 隔離 | gVisor、non-root、唯讀 rootfs、drop ALL capabilities、不掛 SA token、預設拒絕所有網路，並以 allowlist 檢查指令 |
 | UI | 對話式回覆（工具步驟可展開）、Tool Call Log、安全事件、Actor 狀態；檔案面板可開啟、編輯、上傳、下載自己 workspace 的檔案，寫入同樣由 Actor 執行並提交 recovery point |
 
-技術：Python 3.12、LangChain/LangGraph、FastAPI、Gradio、PostgreSQL、RustFS、kind、gVisor。
+技術：Python 3.12、LangChain/LangGraph、FastAPI、Gradio、PostgreSQL、RustFS、kind、gVisor；部署與對外：Cloudflare Tunnel、GitHub Actions＋GHCR。
 
 ## 目錄
 
@@ -139,19 +139,34 @@ llm:
 |---|---|
 | [docs/guide/setup.md](docs/guide/setup.md) | 環境需求、Python 環境、建立叢集、疑難排解 |
 | [docs/guide/configuration.md](docs/guide/configuration.md) | YAML 與 `.env` 欄位 |
-| [docs/guide/demo.md](docs/guide/demo.md) | Demo 流程 |
+| [docs/guide/demo.md](docs/guide/demo.md) | Demo 流程（主機模式，含 node pause） |
+| [docs/guide/demo-recording.md](docs/guide/demo-recording.md) | Demo 錄影腳本（叢集模式、公開網址） |
 | [docs/guide/api.md](docs/guide/api.md) | REST API |
 | [docs/guide/testing.md](docs/guide/testing.md) | 測試與實驗 |
 | [docs/guide/security.md](docs/guide/security.md) | 防護範圍與已知限制 |
 | [docs/design/PROJECT_SPEC.md](docs/design/PROJECT_SPEC.md) | 系統規格 |
 | [docs/design/IMPLEMENTATION_PLAN.md](docs/design/IMPLEMENTATION_PLAN.md) | 階段計畫與驗收條件 |
+| [docs/design/WORKER_OPTIMIZATION.md](docs/design/WORKER_OPTIMIZATION.md) | Warm Pool 與常駐 Worker 的評估 |
 | [docs/project/PROGRESS.md](docs/project/PROGRESS.md) | 進度與測試紀錄 |
 | [AGENTS.md](AGENTS.md)、[docs/project/agent-handoff.md](docs/project/agent-handoff.md) | Coding agent（Codex / Claude Code）的開發規則與交接 |
 
 ## 狀態
 
-- 2026-12-06：P0–P7 核心功能與 P5b（worker node pause 恢復）已在 kind + gVisor 上驗證；以 `gemini-3.5-flash-lite` 實際完成過一次修 bug 任務。
+- 2026-12-06：P0–P7 核心功能與 P5b（worker node pause 恢復）已在 kind + gVisor 上驗證；以 `gemini-3.5-flash-lite` 實際完成修 bug 任務。
 - 2026-12-09：Sandbox Pool、coordinator／brain 拆分、三個角色部署進叢集，已在主機模式與叢集內跑過 Demo 1–5、brain 故障、node pause 與 live LLM。
-- 未完成：50 MiB workspace 與重複實驗、OOM 測試、coordinator 重啟後的完整 reconcile 與多副本。
+- 2026-12-10：GitHub Actions＋GHCR、Cloudflare Tunnel 對外公開；完成 Demo。
+- 未完成：50 MiB workspace 與重複實驗矩陣、OOM 測試、coordinator 重啟後的完整 reconcile 與多副本、kind 整合測試上 CI。已知限制見 [security.md](docs/guide/security.md#已知限制)。
 
-實驗結果：[experiments/results/SUMMARY.md](experiments/results/SUMMARY.md)。
+## 實驗結果
+
+固定腳本的 agent，在真實 kind＋gVisor＋PostgreSQL＋RustFS 上量測。詳細數據與圖表見 [experiments/results/SUMMARY.md](experiments/results/SUMMARY.md)，故障恢復時間見 [PROGRESS.md](docs/project/PROGRESS.md)。
+
+| 項目 | 結果 |
+|---|---|
+| 資源效率（3 Actor、同一 workload） | 常駐 3 slot 591 pod-seconds；動態 2 slot、閒置 60 秒回收 268 pod-seconds（−55%）；代價是第三位最長排隊 64 秒 |
+| Suspend／Resume（3 次中位數） | 從 suspended 開始任務：1 MiB workspace 1.13 秒、10 MiB 1.91 秒；Actor 仍持有 Pod 時 0.008 秒 |
+| Pod 故障（3 次中位數） | 故障前已提交耗時步驟：從頭重跑 53.8 秒，從 recovery point 恢復 40.9 秒，重複執行的工具 5 → 0；Pod watch 在 0.1 秒內偵測 |
+| Worker node pause | probe 約 20 秒懷疑、Node Lease 約 27 秒確認，約 47–54 秒在另一個 node 完成任務 |
+| brain 故障 | 程序被終止後約 28–29 秒由 job 租約到期偵測，fence 後在新 Pod 由另一個 brain 完成 |
+| runc vs gVisor（3 Pod 中位數） | Pod ready 0.66 vs 0.77 秒；exec、CPU、檔案 I/O 相差 0.02 秒以內；pytest 0.28 vs 0.35 秒 |
+| 安全 | 政策拒絕（未執行）與實際執行後被 gVisor／唯讀 rootfs／NetworkPolicy 擋下分開驗證，見 [security.md](docs/guide/security.md) |

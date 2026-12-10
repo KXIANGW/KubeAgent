@@ -17,7 +17,7 @@
 
 ## 2. Deadline and scope priority — MUST FOLLOW
 
-- 目標 Demo 日期：2026-12-10（Asia/Taipei；確切時段尚未提供）。建議 12/09 核心功能凍結，保留整合、量測、排練時間。以這個期限規劃，不承諾未驗證的完成時間。
+- 目標 Demo 日期：2026-12-10（Asia/Taipei；確切時段尚未提供）。建議 12/09 核心功能凍結，保留整合、量測、排練時間。以這個期限規劃，不承諾未驗證的完成時間。（2026-12-10 Demo 已完成；之後的修改以維持已驗證的版本為優先，延後項目見 PROGRESS。）
 - 先完成端到端 MVP：P0/P1 環境 → P2 單 scheduler 的 Actor/Worker 分離與 FIFO → P3 基本 Python agent/tools → P4a 配對的 recovery point → P4b 60 秒 Suspend/Resume → P5a Pod failure recovery → P6a 單頁 UI（P3 後即可先做，不需等 P5a）→ P6b 真實隔離驗證 → P7 最小實驗與 Demo。先用固定 trace 打通，再接真實 LLM。每一主要方向仍須驗證、記錄、commit。
 - 核心 Demo 必須保留上述三項理念、真實 gVisor 隔離、必要安全控制、Workflow+Workspace 一致性、Pod fault recovery 及最小 UI；不得為趕時間取消 fencing、ownership、archive validation 或假造結果。
 - 核心通過後優先補 Node Lease/active probe 與受控 docker pause/unpause 跨 Node recovery（仍為重要專題目標），再補 5/3 容量測試、細部故障注入、重複量測。並行 scheduler、多副本 HA、完整 controller restart 自動 reconcile、全套罕見故障矩陣及 optional 工具均延後。最小啟動核對、未知 Pod/slot fail closed 仍不可省略。
@@ -34,9 +34,9 @@
 - 自製 Python Runtime Controller；不使用現成的 agent runtime 或 Agent Sandbox Controller。gVisor 是目標 Sandbox；runc 是 baseline。先實測 kindnet NetworkPolicy，只有失敗才考慮 Calico。
 - 僅 Python coding workload；單頁 Gradio + FastAPI，只含任務輸入、對話式 Agent 回覆、Tool Call Log、安全事件、Actor Status，以及使用者自己 workspace 的檔案面板（2026-12-07 使用者決定：列出、開啟、編輯、上傳、下載；寫入必須經由該 Actor 執行並提交 recovery point）。不要做 Settings、IDE、Dashboard。
 - 不保存 RAM、process、rootfs，不支援背景程序、持續 REPL 或 transparent migration。只恢復已提交的 workflow/workspace recovery point。
-- 每次跨 Actor 分配皆用乾淨 Pod；第一版不重用舊 Pod，也不預建 warm pool。使用受限的 Python 工具，不直接允許任意 shell 字串。
-- 2026-12-09 使用者決定：branch `feat/target-architecture` 依 PROJECT_SPEC §15 實作目標架構（前端／Coordinator／Agent 大腦分開、Sandbox Pool＋warm pool、sandbox 執行程式通道）；備用 Pod 仍是從未租用的乾淨 Pod、只用一次。`main` 維持上述 MVP 規則與 Demo 版本。
-- Argo CD、Skaffold、Prometheus/Grafana、GitHub Actions/GHCR、Warm Pool、Autoscaling 都是最後有時間才做的延伸功能。不可阻擋 MVP。
+- 每次跨 Actor 分配皆用乾淨 Pod，不重用其他 Actor 用過的 Pod。使用受限的 Python 工具，不直接允許任意 shell 字串。
+- 2026-12-09 使用者決定：依 PROJECT_SPEC §15 實作目標架構（前端／Coordinator／Agent 大腦分開、Sandbox Pool＋warm pool；sandbox 工具通道維持可信 `kubectl exec`，見 §15.4）；備用 Pod 是從未租用的乾淨 Pod、只用一次。已於 12/10 Demo 前併入 `main`，與上述 MVP 規則衝突時以 §15 為準。
+- Argo CD、Skaffold、Prometheus/Grafana、GitHub Actions/GHCR、Warm Pool、Autoscaling 都是最後有時間才做的延伸功能。不可阻擋 MVP。（Warm Pool 已隨 §15 實作；GitHub Actions/GHCR 與 Cloudflare Tunnel 對外公開於 12/10 依使用者要求完成。）
 
 ## 4. Git workflow — MUST FOLLOW
 

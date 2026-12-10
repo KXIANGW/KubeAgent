@@ -1,6 +1,6 @@
 # REST API
 
-服務位於 `http://127.0.0.1:8000`，UI 與 API 共用同一個 port。除了 `/health` 與 `/auth/login` 之外，所有請求都要帶 `Authorization: Bearer <token>`。
+主機模式（`make serve`）的服務位於 `http://127.0.0.1:8000`；叢集模式經 `kubectl port-forward` 或 Cloudflare Tunnel 的網址存取，路徑相同。UI 與 API 共用同一個 port。除了 `/health` 與 `/auth/login` 之外，所有請求都要帶 `Authorization: Bearer <token>`。
 
 | Method | 路徑 | 說明 |
 |---|---|---|

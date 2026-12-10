@@ -69,6 +69,19 @@ scripts/py -m experiments.sandbox_overhead      # runc vs gVisor
 scripts/py -m experiments.report                # 產生圖表與 results/SUMMARY.md（需要 matplotlib）
 ```
 
+目標架構（Sandbox Pool、三個角色）的驗證腳本使用另一個 sandbox namespace（預設 `kubeagent-sandbox-t`，需先建立並設定 PSS restricted 與 default-deny）、另一個 database 與 bucket：
+
+```bash
+KUBEAGENT_T1_NAMESPACE=kubeagent-sandbox-t scripts/py -m experiments.pool_smoke   # 備用 Pod 建立、租用、補建
+scripts/py -m experiments.roles_host_check --node-pause --live                    # 主機上三個角色分開跑 Demo 1–5、brain 故障、node pause
+scripts/py -m experiments.roles_host_check --cluster --node-pause --live          # 同上，對象為叢集內的三個 Deployment
+```
+
+- `roles_host_check` 會拒絕指向 Demo 的 namespace、database 與 bucket，每次重建自己的 database；`--live` 需要非 scripted 的模型與 API key。
+- `--cluster` 要求 `kubeagent-system` 已用同一組 namespace、database、bucket 部署（`APP_SANDBOX_NS` 等變數，見 [setup.md](setup.md#部署到叢集)），結束時把三個 Deployment 縮到 0。叢集內一次只有一組部署，所以會取代 Demo 的部署；之後要重新以 Demo 設定部署。
+
+`roles_host_check` 的實測結果記錄在 PROGRESS 的 T2、T3 與 12/09 完整性檢查。
+
 實驗執行期間不要同時跑 `make serve` 或整合測試：兩個 controller 會同時操作同一個 sandbox namespace。
 
 結果：[experiments/results/SUMMARY.md](../../experiments/results/SUMMARY.md)。

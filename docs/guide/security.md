@@ -46,7 +46,7 @@
 
 - 主機模式（`make serve`）使用專案的 kube context，等於叢集管理員權限。部署進叢集時，三個角色各有最小 RBAC：api 沒有 K8s 權限；coordinator 只能管理 sandbox namespace 的 Pod、列出 Node Lease、調整 brain 的副本數；brain 只有 sandbox namespace 的 `pods get` 與 `pods/exec`（工具通道），並持有 PostgreSQL、RustFS 與 LLM 憑證。
 - 登入只是 demo 等級：固定帳號、scrypt 雜湊、隨機 bearer token。
-- 對外公開時（Cloudflare Tunnel，見 setup.md），任何人都能看到登入頁面與 `/docs` 的 API 說明；只有持有帳號的人能執行程式碼。app 本身不限制登入嘗試次數，暴力破解與流量攻擊的防護交給 Cloudflare（WAF、Bot Fight Mode、rate limiting 規則）。api 只接受 cloudflared 的連線（NetworkPolicy），外部流量一定經過 Cloudflare。LLM 用量只有每分鐘請求數的限制，沒有總量上限。
+- 對外公開時（Cloudflare Tunnel，見 setup.md），任何人都能看到登入頁面（`/docs`、`/openapi.json` 已關閉）；只有持有帳號的人能執行程式碼。app 本身不限制登入嘗試次數，暴力破解與流量攻擊的防護交給 Cloudflare（WAF、Bot Fight Mode、rate limiting 規則）。api 只接受 cloudflared 的連線（NetworkPolicy），外部流量一定經過 Cloudflare。LLM 用量只有每分鐘請求數的限制，沒有總量上限。
 - 只會還原已提交的 recovery point：最後一個工具步驟之後的工作需要重做；記憶體、process、背景程式不保存。
 - 單一 coordinator，沒有 HA；啟動時的 reconcile 很簡化，遇到不明的 Pod 或 slot 會隔離（quarantine），不會重用。brain 可有 1 到 2 個副本，失聯時靠 job 租約（預設 30 秒）偵測。
 - 節點故障有兩條判定路徑，都要求 Node Lease 過期且 API 可連線：一是 probe 連續失敗；二是該 Node 上有已被 fence 的 slot（sandbox 失聯或 brain 租約過期後）正等待刪除確認（kind worker 被 pause 時約 27 秒）。不處理任意的網路分割。被強制刪除的 Pod 物件，controller 會視為已經停止。
